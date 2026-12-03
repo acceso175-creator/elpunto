@@ -1,6 +1,8 @@
 import { saveOrderEdit } from './_shared/orderEdits.js';
 import { isAuthError, requireAdmin } from './_shared/requireAdmin.js';
 import { getSupabaseAdmin, json, parseBody } from './_supabaseAdmin.js';
+import { validateManualDiscount } from './_shared/promotions.js';
+import { pricePortalCart } from './_shared/portalCart.js';
 const TYPES = ['mostrador', 'domicilio', 'recoger'];
 const PAYMENTS = ['efectivo', 'tarjeta', 'transferencia', 'cortesia', 'plataformas'];
 const STATUSES = ['pendiente', 'pagado', 'cancelado'];
@@ -79,7 +81,7 @@ export async function handler(event) {
       const reason = String(body.reason || '').trim() || 'Edición de ticket desde el panel administrativo';
       if (!TYPES.includes(body.orderType) || !PAYMENTS.includes(body.paymentMethod) || !STATUSES.includes(body.status)) return json(400, { error: 'Tipo, pago o estado inválido.' });
       const cleanItems = normalizeItems(body.items || []); if (!cleanItems.length) return json(400, { error: 'El pedido no puede quedar vacío.' });
-      const subtotal = money(cleanItems.reduce((sum, item) => sum + item.total_price, 0)); const discount = money(body.discountTotal); if (!Number.isFinite(discount) || discount < 0 || discount > subtotal) return json(400, { error: 'El descuento debe estar entre cero y el subtotal.' }); const total = Math.max(0, money(subtotal - discount));
+      const subtotal = money(cleanItems.reduce((sum, item) => sum + item.total_price, 0)); const discount = await validateManualDiscount(supabase, subtotal, body, previous); const total = Math.max(0, money(subtotal - discount));
       const patch = { customer_name: body.customerName || null, customer_phone: body.customerPhone || null, order_type: body.orderType, payment_method: body.paymentMethod, status: body.status, subtotal, discount_total: discount, total, notes: body.notes || null, updated_by: editedBy };
       if (patch.payment_method === 'plataformas' && patch.status === 'pagado' && !previous.paid_at) patch.paid_at = new Date().toISOString();
       if (patch.status !== 'pagado') patch.paid_at = null;
@@ -90,9 +92,20 @@ export async function handler(event) {
       return json(200, { order: next });
     }
     if (event.httpMethod !== 'POST') return json(405, { error: 'Método no permitido.' });
-    const cleanItems = normalizeItems(Array.isArray(body.items) ? body.items : []); if (!cleanItems.length) return json(400, { error: 'No se puede guardar un pedido vacío.' });
+    const requestedItems = Array.isArray(body.items) ? body.items : [];
+    // Reprice catalog selections (including combos) instead of trusting an old
+    // screen after a promotion has expired. Ad-hoc ticket lines remain supported.
+    const catalogItems = requestedItems.filter((item) => item.catalogItem === true || item.promotionId || String(item.productId || '').startsWith('promo:'));
+    const priced = catalogItems.length ? await pricePortalCart(supabase, catalogItems.map((item) => ({ ...item, notes: item.itemNotes, removedIngredients: item.removedIngredients || [] }))) : [];
+    let pricedIndex = 0;
+    const preparedItems = requestedItems.map((item) => {
+      if (!catalogItems.includes(item)) return item;
+      const canonical = priced[pricedIndex++];
+      return { ...canonical, total_price: canonical.line_total, item_notes: [canonical.removed_ingredients?.length && `Sin: ${canonical.removed_ingredients.join(', ')}`, canonical.notes].filter(Boolean).join(' · ') };
+    });
+    const cleanItems = normalizeItems(preparedItems); if (!cleanItems.length) return json(400, { error: 'No se puede guardar un pedido vacío.' });
     if (!TYPES.includes(body.orderType) || !PAYMENTS.includes(body.paymentMethod) || !STATUSES.includes(body.status)) return json(400, { error: 'Tipo, pago o estado inválido.' });
-    const subtotal = money(cleanItems.reduce((sum, item) => sum + item.total_price, 0)); const discount = money(body.discountTotal); if (!Number.isFinite(discount) || discount < 0 || discount > subtotal) return json(400, { error: 'El descuento debe estar entre cero y el subtotal.' }); const status = body.paymentMethod === 'plataformas' ? 'pendiente' : body.status;
+    const subtotal = money(cleanItems.reduce((sum, item) => sum + item.total_price, 0)); const discount = await validateManualDiscount(supabase, subtotal, body); const status = body.paymentMethod === 'plataformas' ? 'pendiente' : body.status;
     const capturedByName = admin.displayName || admin.email || 'Sin identificar';
     const orderPayload = { customer_name: body.customerName || null, customer_phone: body.customerPhone || null, order_type: body.orderType, payment_method: body.paymentMethod, status, paid_at: status === 'pagado' ? new Date().toISOString() : null, subtotal, discount_total: discount, total: Math.max(0, money(subtotal - discount)), notes: body.notes || null, captured_by: capturedByName, captured_by_user_id: admin.userId, captured_by_name: capturedByName, updated_by: capturedByName };
     const { data: order, error } = await insertManualOrder(supabase, orderPayload); if (error) throw error;

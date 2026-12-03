@@ -24,6 +24,7 @@ function setup({ itemsError = null, missingColumns = [], orderError = null } = {
   let persistedOrders = 0;
   database = {
     from(table) {
+      if (table === 'admin_discount_settings') return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { max_discount_percent: 20 }, error: null }) }) }) };
       if (table === 'admin_orders') return {
         insert(payload) {
           attempts.push({ ...payload });
@@ -130,3 +131,4 @@ test('item persistence failure rolls back the order and never returns a printabl
   assert.equal(saved.deletedId, saved.order.id);
   assert.deepEqual(JSON.parse(response.body), { error: 'No se pudieron guardar los productos.' });
 });
+

@@ -128,6 +128,41 @@ test('confirmation requires an administrator', async () => {
   authError=false;
 });
 
+test('not fulfilled orders leave pending, keep their products and appear only in the archive', async () => {
+  database = createDatabase(seed()); await place();
+  const result = await confirm(request('POST', { id: orderId, action: 'dismiss', reason: 'Cliente canceló' }));
+  assert.equal(result.statusCode, 200, result.body);
+  assert.equal(database.state.orders[0].order_status, 'not_fulfilled');
+  assert.match(database.state.orders[0].notes, /Cliente canceló/); assert.match(database.state.orders[0].notes, /Andrés/);
+  assert.equal(database.state.order_items.length, 1); assert.equal(database.state.admin_orders.length, 0);
+  assert.equal(JSON.parse((await confirm({ httpMethod: 'GET' })).body).orders.length, 0);
+  assert.equal(JSON.parse((await confirm({ httpMethod: 'GET', queryStringParameters: { view: 'archived' } })).body).orders.length, 1);
+  assert.equal((await confirm(request('POST', { id: orderId, action: 'dismiss' }))).statusCode, 200);
+  assert.equal((await confirm(request('POST', { id: orderId, action: 'confirm', paymentMethod: 'efectivo', status: 'pagado' }))).statusCode, 409);
+});
+test('paid orders can be archived without losing their payment or returning to pending', async () => {
+  database = createDatabase(seed()); await place();
+  Object.assign(database.state.orders[0], { payment_method: 'pago_en_linea', payment_status: 'paid', order_status: 'paid' });
+  const result = await confirm(request('POST', { id: orderId, action: 'dismiss' }));
+  assert.equal(result.statusCode, 200); assert.equal(JSON.parse(result.body).paid, true);
+  assert.equal(database.state.orders[0].payment_status, 'paid');
+  assert.equal(JSON.parse((await confirm({ httpMethod: 'GET' })).body).orders.length, 0);
+});
+test('archiving cannot remove an order that already entered the cut', async () => {
+  database = createDatabase(seed()); await place();
+  assert.equal((await confirm(request('POST', { id: orderId, action: 'confirm', paymentMethod: 'efectivo', status: 'pagado' }))).statusCode, 201);
+  assert.equal((await confirm(request('POST', { id: orderId, action: 'dismiss' }))).statusCode, 409);
+  assert.equal(database.state.admin_orders.length, 1); assert.equal(database.state.orders[0].order_status, 'confirmed');
+});
+test('a concurrent confirmation and dismissal cannot both win', async () => {
+  database = createDatabase(seed()); await place();
+  const results = await Promise.all([confirm(request('POST', { id: orderId, action: 'confirm', paymentMethod: 'efectivo', status: 'pagado' })), confirm(request('POST', { id: orderId, action: 'dismiss' }))]);
+  assert.equal(results.filter((result) => result.statusCode === 201 || result.statusCode === 200).length, 1, JSON.stringify(results));
+  assert.equal(results.filter((result) => result.statusCode === 409).length, 1);
+  assert.equal(database.state.orders[0].order_status === 'not_fulfilled', database.state.admin_orders.length === 0);
+});
+
+
 async function captured() { database=createDatabase(seed());await place();const response=await confirm(request('POST',{id:orderId,action:'confirm',paymentMethod:'efectivo',status:'pagado'}));return JSON.parse(response.body).order; }
 const editBody=(order) => ({id:order.id,action:'edit',expectedUpdatedAt:order.updated_at,customerName:'Cliente editado',customerPhone:'6141234567',orderType:'recoger',paymentMethod:'efectivo',status:'pagado',discountTotal:10,notes:'Editado',items:order.admin_order_items.map((item)=>({productId:item.product_id,productName:item.product_name,quantity:3,unitPrice:item.unit_price,selectedOptions:item.selected_options,itemNotes:item.item_notes}))});
 test('ticket edits save without an extra reason dialog and return refreshed totals/items',async()=>{

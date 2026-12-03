@@ -32,13 +32,23 @@ function constructStripeEvent(event, secret, toleranceSeconds = 300) {
 
 async function updateOrderById(supabase, orderId, payload) {
   if (!orderId) return null;
+  const current = await supabase.from('orders').select('order_status').eq('id', orderId).maybeSingle();
+  if (current.error) throw new Error(current.error.message);
+  if (!current.data) return null;
+  const { order_status: nextStatus, ...paymentFields } = payload;
   const { data, error } = await supabase
     .from('orders')
-    .update({ ...payload, updated_at: new Date().toISOString() })
+    .update({ ...paymentFields, updated_at: new Date().toISOString() })
     .eq('id', orderId)
     .select('id, total, currency')
     .maybeSingle();
   if (error) throw new Error(error.message);
+  // Stripe retries can update payment information without reopening archived
+  // orders or racing a cashier's confirmation.
+  if (nextStatus && !['not_fulfilled', 'confirmed', 'confirming'].includes(current.data.order_status)) {
+    const updated = await supabase.from('orders').update({ order_status: nextStatus }).eq('id', orderId).eq('order_status', current.data.order_status);
+    if (updated.error) throw new Error(updated.error.message);
+  }
   return data;
 }
 
@@ -86,7 +96,7 @@ export async function handler(event) {
       await insertPayment(supabase, {
         order_id: orderId,
         provider_status: 'paid',
-        amount: object.amount_total ? object.amount_total / 100 : order?.total || null,
+        amount: object.amount_total != null ? object.amount_total / 100 : order?.total ?? null,
         currency: object.currency || order?.currency || 'mxn',
         stripe_checkout_session_id: object.id,
         stripe_payment_intent_id: object.payment_intent || null,
@@ -113,7 +123,7 @@ export async function handler(event) {
         await insertPayment(supabase, {
           order_id: order.id,
           provider_status: 'failed',
-          amount: object.amount ? object.amount / 100 : order.total || null,
+          amount: object.amount != null ? object.amount / 100 : order.total ?? null,
           currency: object.currency || order.currency || 'mxn',
           stripe_payment_intent_id: object.id,
           raw_event: stripeEvent
@@ -126,3 +136,4 @@ export async function handler(event) {
     return json(500, { error: error.message || 'No se pudo procesar webhook de Stripe.' });
   }
 }
+

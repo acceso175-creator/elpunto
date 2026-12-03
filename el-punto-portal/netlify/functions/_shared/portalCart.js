@@ -1,4 +1,6 @@
 import { loadOptionCatalog } from './productOptions.js';
+import { comboProduct, productPromotion } from '../../../src/lib/promotions.js';
+import { loadPromotions } from './promotions.js';
 
 export const money = (value) => Math.round(Number(value) * 100) / 100;
 export const isUuid = (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
@@ -28,13 +30,16 @@ export function priceOptions(groups, options, selections = []) {
 
 export async function pricePortalCart(supabase, cart) {
   if (!Array.isArray(cart) || !cart.length || cart.length > 100) throw badRequest('El carrito debe contener entre 1 y 100 productos.');
+  const promotions = await loadPromotions(supabase);
   const clean = cart.map((item) => {
     const productId = item?.supabaseProductId || item?.productId || item?.id;
     const quantity = Number(item?.quantity);
-    if (!isUuid(productId) || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) throw badRequest('Producto o cantidad inválidos. Actualiza el carrito.');
-    return { ...item, productId, quantity };
+    const combo = typeof productId === 'string' && productId.startsWith('promo:') ? promotions.find((promo) => promo.id === productId.slice(6) && promo.kind === 'combo') : null;
+    if (String(productId).startsWith('promo:') && !combo) throw badRequest('Este combo terminó o fue pausado. Actualiza el carrito.');
+    if ((!combo && !isUuid(productId)) || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) throw badRequest('Producto o cantidad inválidos. Actualiza el carrito.');
+    return { ...item, productId, quantity, combo };
   });
-  const ids = [...new Set(clean.map((item) => item.productId))];
+  const ids = [...new Set(clean.flatMap((item) => item.combo ? item.combo.combo_items.map((part) => part.product_id) : [item.productId]))];
   const [productsResult, ingredientsResult, catalog] = await Promise.all([
     supabase.from('products').select('*').in('id', ids),
     supabase.from('product_ingredients').select('product_id, name, removable').in('product_id', ids),
@@ -43,26 +48,32 @@ export async function pricePortalCart(supabase, cart) {
   if (productsResult.error) throw productsResult.error;
   if (ingredientsResult.error) throw ingredientsResult.error;
   const products = new Map((productsResult.data || []).map((product) => [product.id, product]));
+  const comboComponents = [...products.values()].map((product) => ({ ...product,
+    ingredients: (ingredientsResult.data || []).filter((item) => item.product_id === product.id),
+    optionGroups: catalog.groups.filter((group) => group.product_id === product.id).map((group) => ({ ...group, selectionType: group.selection_type, minSelect: group.min_select, maxSelect: group.max_select, isActive: group.is_active, options: catalog.options.filter((option) => option.group_id === group.id).map((option) => ({ ...option, isActive: option.is_active, priceDelta: Number(option.price_delta || 0) })) }))
+  }));
   return clean.map((item) => {
-    const product = products.get(item.productId);
+    const combo = item.combo ? comboProduct(item.combo, comboComponents) : null;
+    const product = item.combo ? combo : products.get(item.productId);
     if (!product || product.available === false) throw badRequest('Un producto ya no está disponible. Actualiza el carrito.');
-    const regular = Number(product.price), discounted = Number(product.discount_price);
-    const discountedActive = [true, 'true', 1].includes(product.discount_active) && discounted > 0 && discounted < regular;
-    const base = discountedActive ? discounted : regular;
-    if (!Number.isFinite(base) || base <= 0) throw badRequest('Un producto necesita confirmar su precio antes de enviar el pedido.');
-    const groups = catalog.groups.filter((group) => group.product_id === product.id);
+    if (!combo && item.promotionId && !promotions.some((promo) => promo.id === item.promotionId && promo.kind === 'percentage' && promo.product_ids.includes(product.id))) throw badRequest('La promoción de un producto terminó o fue pausada. Actualiza el carrito.');
+    const regular = Number(product.price), pricing = combo ? { price: combo.discountPrice, promotion: item.combo } : productPromotion(product, promotions);
+    const base = pricing.price, discountedActive = base < regular;
+    if (base === null || !Number.isFinite(base) || base < 0) throw badRequest('Un producto necesita confirmar su precio antes de enviar el pedido.');
+    const groups = combo ? combo.optionGroups.map((group) => ({ ...group, selection_type: group.selectionType, min_select: group.minSelect, max_select: group.maxSelect })) : catalog.groups.filter((group) => group.product_id === product.id);
+    const availableOptions = combo ? groups.flatMap((group) => group.options.map((option) => ({ ...option, group_id: group.id, price_delta: option.priceDelta, is_active: option.isActive }))) : catalog.options;
     const selectedOptions = item.selectedOptions || [];
     let priced;
     if (!Array.isArray(selectedOptions) && !groups.length) {
       const definitions = Array.isArray(product.options) ? product.options : [];
       for (const [name, value] of Object.entries(selectedOptions)) if (!definitions.some((definition) => definition.name === name && definition.values?.includes(value))) throw badRequest('Opción del producto inválida.');
       priced = { extra: Object.values(selectedOptions).some((value) => String(value).includes('+$25')) ? 25 : 0, selections: selectedOptions };
-    } else priced = priceOptions(groups, catalog.options, Array.isArray(selectedOptions) ? selectedOptions : []);
-    const allowed = new Set((ingredientsResult.data || []).filter((ingredient) => ingredient.product_id === product.id && ingredient.removable !== false).map((ingredient) => ingredient.name));
+    } else priced = priceOptions(groups, availableOptions, Array.isArray(selectedOptions) ? selectedOptions : []);
+    const allowed = new Set((combo ? combo.ingredients : (ingredientsResult.data || []).filter((ingredient) => ingredient.product_id === product.id)).filter((ingredient) => ingredient.removable !== false).map((ingredient) => ingredient.name));
     const removed = Array.isArray(item.removedIngredients) ? [...new Set(item.removedIngredients)] : [];
     if (removed.some((name) => !allowed.has(name))) throw badRequest('Un ingrediente seleccionado no se puede quitar. Actualiza el carrito.');
     const unitPrice = money(base + priced.extra);
     const cost = product.cost == null ? null : Number(product.cost);
-    return { product_id: product.id, product_name: product.name, quantity: item.quantity, unit_price: unitPrice, original_price: regular, discount_price: discountedActive ? discounted : null, effective_price: base, cost: Number.isFinite(cost) ? cost : null, line_profit: Number.isFinite(cost) ? money((unitPrice - cost) * item.quantity) : null, line_total: money(unitPrice * item.quantity), selected_options: priced.selections, removed_ingredients: removed, notes: String(item.notes || '').slice(0,1000) };
+    return { product_id: combo ? null : product.id, product_name: product.name, quantity: item.quantity, unit_price: unitPrice, original_price: regular, discount_price: discountedActive ? base : null, effective_price: base, cost: Number.isFinite(cost) ? cost : null, line_profit: Number.isFinite(cost) ? money((unitPrice - cost) * item.quantity) : null, line_total: money(unitPrice * item.quantity), selected_options: priced.selections, removed_ingredients: removed, notes: [pricing.promotion && `Promoción: ${pricing.promotion.name}`, combo && `Incluye: ${combo.description}`, String(item.notes || '').slice(0,1000)].filter(Boolean).join(' · ') };
   });
 }

@@ -300,3 +300,51 @@ Pruebas automatizadas del ciclo de impresión (sin nuevas dependencias):
 
 Se reutilizan las tablas existentes de `supabase/orders.sql` y `supabase/admin_orders.sql`; esta actualización no requiere columnas nuevas. Netlify usa Node 24 y ejecuta `npm test` antes de compilar y publicar. La prueba con impresora física queda a cargo del equipo del negocio.
 
+## Panel por secciones, promociones y descuentos manuales
+
+**Activación necesaria:** ejecuta completo `supabase/promotions_and_discounts.sql`
+en el SQL Editor del proyecto Supabase conectado a Netlify. La migración es
+repetible y conserva los pedidos y productos. Crea `promotions` y
+`admin_discount_settings` con RLS y sin acceso directo para anon/authenticated.
+El despliegue de Netlify no ejecuta SQL automáticamente.
+
+- **Pedidos:** “No realizado” archiva el pedido con fecha, responsable y motivo
+  opcional. Sale de pendientes y se consulta en Archivados, sin entrar al corte.
+  Un pago existente conserva su registro; archivar no solicita un reembolso.
+  Pedidos ya capturados se cancelan desde Corte o Histórico. La confirmación y el
+  archivo usan control de versión para evitar que dos acciones ganen a la vez.
+- **Navegación:** Pedidos, Capturar pedido, Corte, Histórico, Productos,
+  Promociones, Categorías, Opciones y Configuración. El buscador del catálogo y
+  el de captura permanecen visibles al desplazarse. Los editores de productos
+  se abren individualmente; crear productos y herramientas avanzadas se agrupan
+  por separado.
+- **Promociones:** descuento de 1–100% sobre productos seleccionados o combo de
+  productos y cantidades a precio fijo. Inicio inclusivo y fin exclusivo en hora
+  de Chihuahua, sin cron. Se pueden editar y pausar. El menú se actualiza cada
+  30 segundos; las funciones comprueban la vigencia al enviar cada pedido. Los
+  combos permiten elegir las opciones de sus componentes y quitar ingredientes;
+  sus extras se cobran por las cantidades de cada componente. Un producto
+  agotado o eliminado retira el combo de la venta. Se aplica el menor precio
+  entre descuentos permanentes y programados, sin acumularlos. El precio fijo
+  del combo tampoco acumula promociones por componente.
+- **Captura:** porcentaje manual entero de 1–100%, dentro del límite guardado;
+  campo vacío equivale a cero. El ticket, PDF, corte e histórico conservan el
+  subtotal, descuento en pesos y total final. El descuento manual se calcula
+  sobre el subtotal ya promocionado. El servidor recalcula los productos de
+  catálogo y los combos antes de guardar.
+- **Configuración → Límite permitido:** 0–100%, inicialmente 20%. Cero desactiva
+  descuentos manuales. Se valida en POST y PATCH de tickets. Un descuento
+  histórico no cambia al bajar el límite; solo puede conservarse sin modificar
+  su importe ni el subtotal. Roles admin/owner/superadmin administran precios;
+  el rol vacío mantiene compatibilidad con las cuentas admin antiguas. Los
+  demás roles pueden consultar el límite pero no cambiarlo ni crear promociones.
+
+Sin migración, el catálogo y los pedidos existentes siguen funcionando y el
+servidor aplica el límite inicial del 20%. Crear promociones o guardar un nuevo
+límite muestra instrucciones de activación; nunca simula un guardado local.
+
+Validación: `npm test` comprueba vigencias, precios, combos/opciones, topes,
+edición, archivo, concurrencia y webhooks de Stripe. `npm run build` compila el
+frontend para Netlify. La revisión visual interactiva y ejecutar la migración
+requieren acceso al navegador y a Supabase.
+

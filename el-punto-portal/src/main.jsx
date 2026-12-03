@@ -8,6 +8,9 @@ import { getMenuData, normalizeMenuData } from './services/menuService.js';
 import './styles.css';
 import { salesDateRange } from './lib/salesDates.js';
 import PortalOrdersInbox from './admin/PortalOrdersInbox.jsx';
+import PromotionsPanel from './admin/PromotionsPanel.jsx';
+import DiscountSettings from './admin/DiscountSettings.jsx';
+import { promotionalMenu, roundMoney } from './lib/promotions.js';
 
 const STORAGE = {
   menu: 'elpunto_menu_v1',
@@ -348,6 +351,7 @@ function itemBasePrice(item) {
 }
 
 function itemDiscountPrice(item) {
+  if (item?.promotionId && (item.discount_price ?? item.discountPrice) === 0) return 0;
   return numericValue(item?.discount_price ?? item?.discountPrice);
 }
 
@@ -358,7 +362,7 @@ function isDiscountActive(product) {
 function hasValidDiscount(product) {
   const price = Number(product?.price || 0);
   const discountPrice = Number(product?.discount_price ?? product?.discountPrice ?? 0);
-  return isDiscountActive(product) && Number.isFinite(price) && price > 0 && Number.isFinite(discountPrice) && discountPrice > 0 && discountPrice < price;
+  return isDiscountActive(product) && Number.isFinite(price) && price > 0 && Number.isFinite(discountPrice) && (discountPrice > 0 || product?.promotionId && discountPrice === 0) && discountPrice < price;
 }
 
 function getEffectivePrice(product) {
@@ -582,6 +586,34 @@ function App() {
   const [productImages, setProductImages] = useState({});
   const [productImagesError, setProductImagesError] = useState('');
   const [dataSource, setDataSource] = useState(isSupabaseConfigured ? 'loading' : 'local');
+  const [promotions, setPromotions] = useState([]);
+  const [promotionNow, setPromotionNow] = useState(Date.now());
+  async function refreshPromotions() {
+    const response = await fetch('/.netlify/functions/public-promotions', { cache: 'no-store' });
+    if (!response.ok) throw new Error('No se pudieron actualizar las promociones.');
+    const result = await response.json();
+    setPromotions(result.promotions || []); setPromotionNow(Date.now());
+  }
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let active = true, sequence = 0;
+    async function refresh() {
+      const current = ++sequence;
+      setPromotionNow(Date.now());
+      try {
+        const response = await fetch('/.netlify/functions/public-promotions', { cache: 'no-store' });
+        if (!response.ok) return;
+        const result = await response.json();
+        if (active && current === sequence) setPromotions(result.promotions || []);
+      } catch (error) { console.warn('Promociones:', error.message); }
+    }
+    refresh();
+    const visibleRefresh = () => { if (document.visibilityState === 'visible') refresh(); };
+    const timer = setInterval(visibleRefresh, 30000);
+    document.addEventListener('visibilitychange', visibleRefresh);
+    return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', visibleRefresh); };
+  }, []);
+  const sellingMenu = useMemo(() => promotionalMenu(menu, promotions, promotionNow), [menu, promotions, promotionNow]);
 
   useEffect(() => {
     ensureSessionMetric();
@@ -700,7 +732,7 @@ function App() {
         <div className="admin-route__bar">
           <button className="button--ghost admin-exit" onClick={goHomeFromAdmin}>Salir del admin</button>
         </div>
-        <AdminSection menu={menu} setMenu={setMenu} business={business} setBusiness={setBusiness} productImages={productImages} refreshProductImages={refreshProductImages} productImagesError={productImagesError} dataSource={dataSource} setDataSource={setDataSource} />
+        <AdminSection menu={menu} sellingMenu={sellingMenu} onPromotionsChanged={refreshPromotions} setMenu={setMenu} business={business} setBusiness={setBusiness} productImages={productImages} refreshProductImages={refreshProductImages} productImagesError={productImagesError} dataSource={dataSource} setDataSource={setDataSource} />
       </main>
     );
   }
@@ -710,7 +742,7 @@ function App() {
       <Header navigateTo={navigateTo} />
 
       {activeSection === 'menu' && (
-        <MenuSection menu={menu} addToCart={addToCart} productImages={productImages} />
+        <MenuSection menu={sellingMenu} addToCart={addToCart} productImages={productImages} />
       )}
 
       {activeSection === 'ubicacion' && <LocationSection business={business} />}
@@ -838,7 +870,7 @@ function MenuSection({ menu, addToCart, productImages }) {
           </div>
           <div className="grid">
             {category.items.map((item) => (
-              <ProductCard key={item.id} item={item} categoryId={category.id} addToCart={addToCart} images={productImages[productImageKey(item)] || []} />
+              <ProductCard key={item.id} item={item} categoryId={category.id} addToCart={addToCart} images={productImages[productImageKey(item)] || item.images || []} />
             ))}
           </div>
         </div>
@@ -958,12 +990,13 @@ function ProductCard({ item, categoryId, addToCart, images }) {
       if (group.required && count < Math.max(1, group.minSelect)) { setOptionError(requiredOptionError(group)); return; }
       if (count > group.maxSelect) return;
     }
-    const structuredOptions = dedupeOptionList(optionGroups.flatMap((group) => (selectedOptionIds[group.id] || []).map((id) => {
+    const structuredOptions = optionGroups.flatMap((group) => (selectedOptionIds[group.id] || []).map((id) => {
       const option = group.options.find((candidate) => candidate.id === id);
       return option && { groupId: group.id, groupName: group.name, optionId: option.id, name: option.name, priceDelta: Number(option.priceDelta) || 0, templateId: group.templateId || option.templateId || null };
-    }).filter(Boolean)));
+    }).filter(Boolean));
     addToCart({
       id: item.id,
+      promotionId: item.promotionId,
       supabaseProductId: item.supabaseProductId || (isUuid(item.id) ? item.id : undefined),
       categoryId,
       name: item.name,
@@ -1308,7 +1341,7 @@ function OrderSection({ cart, cartTotal, removeFromCart, clearCart, business, pr
   const selectedPaymentLabel = paymentLabel(payment);
   const itemsMissingPrice = useMemo(() => cartItemsMissingPrice(cart), [cart]);
   const hasPriceConfirmation = itemsMissingPrice.length > 0;
-  const isCartTotalNumeric = Number.isFinite(Number(cartTotal)) && Number(cartTotal) > 0;
+  const isCartTotalNumeric = Number.isFinite(Number(cartTotal)) && Number(cartTotal) >= 0;
   const checkoutDisabledReason = !cart.length
     ? 'empty_cart'
     : hasPriceConfirmation
@@ -1361,7 +1394,7 @@ function OrderSection({ cart, cartTotal, removeFromCart, clearCart, business, pr
       : '';
 
     const messageTotal = confirmedTotal ?? cartTotal;
-    const totalText = hasPriceConfirmation && confirmedTotal === null ? 'Por confirmar' : messageTotal ? formatMoney(messageTotal) : 'Por confirmar';
+    const totalText = hasPriceConfirmation && confirmedTotal === null ? 'Por confirmar' : Number.isFinite(Number(messageTotal)) ? formatMoney(messageTotal) : 'Por confirmar';
     const paymentNote = payment === 'pago_en_linea'
       ? '\nEstado: pendiente de pago'
       : payment === 'criptomonedas'
@@ -1637,6 +1670,10 @@ function PortalInbox({ onConfirmed }) {
 
 function ManualOrderCapture({ menu, onBack, onSaved, adminSession }) {
   const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [discountPercent, setDiscountPercent] = useState('');
+  const [maxDiscountPercent, setMaxDiscountPercent] = useState(20);
+  const [policyLoaded, setPolicyLoaded] = useState(false);
   const [cart, setCart] = useState([]);
   const [selected, setSelected] = useState({});
   const [removed, setRemoved] = useState({});
@@ -1646,8 +1683,12 @@ function ManualOrderCapture({ menu, onBack, onSaved, adminSession }) {
   const [lastOrder, setLastOrder] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
   const savingRef = useRef(false);
-  const categories = menu.map((category) => ({ ...category, items: category.items.filter((item) => item.available !== false && item.name.toLowerCase().includes(search.toLowerCase())) })).filter((category) => category.items.length);
-  const total = cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  const categories = menu.filter((category) => categoryFilter === 'all' || category.id === categoryFilter).map((category) => ({ ...category, items: category.items.filter((item) => item.available !== false && item.name.toLowerCase().includes(search.trim().toLowerCase())) })).filter((category) => category.items.length);
+  const subtotal = roundMoney(cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0));
+  const discount = roundMoney(subtotal * (Number(discountPercent) || 0) / 100);
+  const discountInvalid = discountPercent !== '' && (!Number.isInteger(Number(discountPercent)) || Number(discountPercent) < 1 || Number(discountPercent) > maxDiscountPercent);
+  const total = Math.max(0, roundMoney(subtotal - discount));
+  useEffect(() => { let active = true; adminRequest('admin-discount-settings', { method: 'GET' }).then((result) => { if (active) { setMaxDiscountPercent(result.maxDiscountPercent); setPolicyLoaded(true); } }).catch((error) => { if (active) setStatus(error.message); }); return () => { active = false; }; }, []);
   function toggleOption(product, group, option) {
     const key = `${product.id}:${group.id || group.name}`;
     setSelected((previous) => {
@@ -1657,7 +1698,7 @@ function ManualOrderCapture({ menu, onBack, onSaved, adminSession }) {
     });
   }
   function add(product) {
-    if (!Number.isFinite(getEffectivePrice(product)) || getEffectivePrice(product) <= 0) return setStatus('Este producto necesita un precio antes de capturarse.');
+    if (getEffectivePrice(product) === null || !Number.isFinite(getEffectivePrice(product)) || getEffectivePrice(product) < 0) return setStatus('Este producto necesita un precio antes de capturarse.');
     const groups = activeOptionGroups(product);
     const incomplete = groups.find((group) => {
       const count = (selected[`${product.id}:${group.id || group.name}`] || []).length;
@@ -1669,47 +1710,48 @@ function ManualOrderCapture({ menu, onBack, onSaved, adminSession }) {
     const chosen = groups.length ? options : legacyOptions;
     const unitPrice = Math.round(((getEffectivePrice(product) || 0) + selectedOptionExtra(chosen)) * 100) / 100;
     const without = removed[product.id] || [];
-    setCart((current) => [...current, { key: createStableUuid(), productId: product.supabaseProductId || product.id, productName: product.name, quantity: 1, unitPrice, selectedOptions: chosen, itemNotes: without.length ? `Sin: ${without.join(', ')}` : '' }]);
+    setCart((current) => [...current, { key: createStableUuid(), productId: product.supabaseProductId || product.id, promotionId: product.promotionId, catalogItem: true, productName: product.name, quantity: 1, unitPrice, selectedOptions: chosen, removedIngredients: without, itemNotes: '' }]);
     setSelected((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${product.id}:`))));
     setRemoved((current) => ({ ...current, [product.id]: [] }));
     setLastOrder(null); setStatus('');
   }
   async function save() {
     if (!cart.length) return setStatus('No se puede guardar un pedido vacío.');
+    if (discountInvalid || discountPercent !== '' && !policyLoaded) return setStatus(`Revisa el descuento. Máximo permitido: ${maxDiscountPercent}%.`);
     if (!adminSession?.access_token) return setStatus('Tu sesión no es válida. Inicia sesión nuevamente.');
     if (savingRef.current) return;
     savingRef.current = true;
     try {
       setIsSaving(true); setStatus('Guardando pedido...');
-      const result = await adminRequest('admin-manual-orders', { body: { ...form, items: cart } });
-      setLastOrder(result.order); setCart([]); setStatus('Pedido guardado. Ya puedes imprimir el ticket.'); await onSaved?.();
+      const result = await adminRequest('admin-manual-orders', { body: { ...form, discountPercent: Number(discountPercent || 0), items: cart } });
+      setLastOrder(result.order); setCart([]); setDiscountPercent(''); setStatus('Pedido guardado. Ya puedes imprimir el ticket.'); await onSaved?.();
     } catch (error) { setStatus(error.message); }
     finally { savingRef.current = false; setIsSaving(false); }
   }
   const patchLine = (key, patch) => setCart((current) => current.map((line) => line.key === key ? { ...line, ...patch } : line));
   return <section className="section admin-order-screen">
-    <div className="admin-header"><div><p className="eyebrow">Admin</p><h2>Capturar pedido</h2></div><div className="admin-actions"><button type="button" className="button--ghost" onClick={onBack}>Volver</button><button type="button" className="button--ghost" disabled={isSaving} onClick={() => { setCart([]); setSelected({}); setRemoved({}); setLastOrder(null); setStatus(''); }}>Nuevo pedido</button></div></div>
-    <PortalInbox onConfirmed={onSaved} />
+    <div className="admin-header"><div><p className="eyebrow">Mostrador</p><h2>Capturar pedido</h2></div><div className="admin-actions"><button type="button" className="button--ghost" onClick={onBack}>Ver pedidos del portal</button><button type="button" className="button--ghost" disabled={isSaving} onClick={() => { setCart([]); setSelected({}); setRemoved({}); setDiscountPercent(''); setLastOrder(null); setStatus(''); }}>Nuevo pedido</button></div></div>
     <div className="admin-order-layout">
-      <div className="admin-menu-picker"><input aria-label="Buscar producto" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar producto por nombre…" />
-        {categories.map((category) => <div key={category.id}><h3>{category.name}</h3><div className="admin-product-pick-grid">{category.items.map((product) => <article className="admin-product-pick" key={product.id}>
-          <strong>{product.name}</strong><span>{hasValidDiscount(product) && <del>{formatMoney(product.price)} </del>}{formatMoney(getEffectivePrice(product))}</span><p>{product.description}</p>
+      <div className="admin-menu-picker"><div className="capture-product-toolbar"><label>Buscar producto<input type="search" aria-label="Buscar producto" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar producto por nombre…" /></label><div className="capture-category-filters" aria-label="Categorías de productos">{[{ id: 'all', name: 'Todo' }, ...menu].map((category) => <button type="button" className="button--ghost" aria-pressed={categoryFilter === category.id} key={category.id} onClick={() => setCategoryFilter(category.id)}>{category.name}</button>)}</div><a className="capture-cart-link" href="#pedido-actual">Ver pedido · {cart.reduce((sum, item) => sum + item.quantity, 0)} productos · {formatMoney(total)}</a></div>
+        {!categories.length && <p className="empty-state">No hay productos con esa búsqueda.</p>}
+        {categories.map((category) => <div key={category.id}><h3>{category.name}</h3><div className="admin-product-pick-grid">{category.items.map((product) => <details className="admin-product-pick" key={product.id}>
+          <summary><strong>{product.name}</strong><span>{hasValidDiscount(product) && <del>{formatMoney(product.price)} </del>}{formatMoney(getEffectivePrice(product))}</span><small>Elegir opciones y agregar</small></summary><p>{product.description}</p>
           {activeOptionGroups(product).map((group) => <fieldset key={group.id || group.name}><legend>{group.name}{group.required ? ' *' : ''}</legend><small>{optionGroupInstruction(group)}</small><div className="option-chips">{group.options.map((option) => <button type="button" aria-pressed={(selected[`${product.id}:${group.id || group.name}`] || []).some((item) => item.id === option.id)} className={(selected[`${product.id}:${group.id || group.name}`] || []).some((item) => item.id === option.id) ? 'option-chip option-chip--selected' : 'option-chip'} onClick={() => toggleOption(product, group, option)} key={option.id}>{option.name}{option.priceDelta ? ` +${formatMoney(option.priceDelta)}` : ''}</button>)}</div></fieldset>)}
           {!activeOptionGroups(product).length && productOptions(product).map((option) => <label key={option.name}>{option.name}<select value={legacy[`${product.id}:${option.name}`] ?? option.values?.[0] ?? ''} onChange={(event) => setLegacy((current) => ({ ...current, [`${product.id}:${option.name}`]: event.target.value }))}>{(option.values || []).map((value) => <option key={value}>{value}</option>)}</select></label>)}
           {removableIngredientNames(product.ingredients).length > 0 && <fieldset><legend>Quitar ingredientes</legend><div className="option-chips">{removableIngredientNames(product.ingredients).map((name) => { const checked = (removed[product.id] || []).includes(name); return <button type="button" key={name} aria-pressed={checked} className={checked ? 'option-chip option-chip--selected' : 'option-chip'} onClick={() => setRemoved((current) => ({ ...current, [product.id]: checked ? (current[product.id] || []).filter((value) => value !== name) : [...(current[product.id] || []), name] }))}>Sin {name}</button>; })}</div></fieldset>}
           <button type="button" onClick={() => add(product)}>Agregar</button>
-        </article>)}</div></div>)}
+        </details>)}</div></div>)}
       </div>
-      <aside className="admin-order-cart panel"><h3>Carrito</h3>{!cart.length && <p className="small-note">Agrega productos para comenzar.</p>}
-        {cart.map((item) => <div className="admin-cart-line" key={item.key}><strong>{item.productName}</strong><small>{selectedOptionsText(item.selectedOptions)}</small><div><button type="button" aria-label={`Reducir ${item.productName}`} className="button--ghost" onClick={() => patchLine(item.key, { quantity: Math.max(1, item.quantity - 1) })}>−</button><b>{item.quantity}</b><button type="button" aria-label={`Aumentar ${item.productName}`} className="button--ghost" onClick={() => patchLine(item.key, { quantity: item.quantity + 1 })}>+</button><button type="button" className="button--ghost" onClick={() => setCart((current) => current.filter((row) => row.key !== item.key))}>Quitar</button></div><input aria-label={`Notas de ${item.productName}`} placeholder="Notas: sin cebolla…" value={item.itemNotes} onChange={(event) => patchLine(item.key, { itemNotes: event.target.value })} /><span>{formatMoney(item.unitPrice * item.quantity)}</span></div>)}
-        <h3>Total: {formatMoney(total)}</h3><div className="form-grid one">
+      <aside id="pedido-actual" className="admin-order-cart panel"><h3>Pedido actual</h3>{!cart.length && <p className="small-note">Agrega productos para comenzar.</p>}
+        {cart.map((item) => <div className="admin-cart-line" key={item.key}><strong>{item.productName}</strong><small>{selectedOptionsText(item.selectedOptions)}</small>{item.removedIngredients?.length > 0 && <small>Sin: {item.removedIngredients.join(', ')}</small>}<div><button type="button" aria-label={`Reducir ${item.productName}`} className="button--ghost" onClick={() => patchLine(item.key, { quantity: Math.max(1, item.quantity - 1) })}>−</button><b>{item.quantity}</b><button type="button" aria-label={`Aumentar ${item.productName}`} className="button--ghost" onClick={() => patchLine(item.key, { quantity: item.quantity + 1 })}>+</button><button type="button" className="button--ghost" onClick={() => setCart((current) => current.filter((row) => row.key !== item.key))}>Quitar</button></div><input aria-label={`Notas de ${item.productName}`} placeholder="Notas: sin cebolla…" value={item.itemNotes} onChange={(event) => patchLine(item.key, { itemNotes: event.target.value })} /><span>{formatMoney(item.unitPrice * item.quantity)}</span></div>)}
+        <div className="capture-discount"><label>Descuento (%)<input type="number" min="1" max={maxDiscountPercent} step="1" value={discountPercent} disabled={!policyLoaded || maxDiscountPercent === 0 || isSaving} aria-invalid={discountInvalid} onChange={(event) => setDiscountPercent(event.target.value)} placeholder="Sin descuento" /></label><span className="small-note">{policyLoaded ? `Máximo permitido: ${maxDiscountPercent}%.` : 'Consultando límite…'} Borra el campo para quitar el descuento.</span>{discountInvalid && <p className="warning-note" role="alert">Usa un porcentaje entero de 1 a {maxDiscountPercent}%.</p>}</div><div className="capture-totals"><span>Subtotal <b>{formatMoney(subtotal)}</b></span>{discount > 0 && <span>Descuento ({discountPercent}%) <b>−{formatMoney(discount)}</b></span>}<strong>Total <b>{formatMoney(total)}</b></strong></div><div className="form-grid one">
           <input placeholder="Nombre del cliente (opcional)" value={form.customerName} onChange={(event) => setForm({ ...form, customerName: event.target.value })} />
           <input type="tel" placeholder="Teléfono (opcional)" value={form.customerPhone} onChange={(event) => setForm({ ...form, customerPhone: event.target.value })} />
           <label>Entrega<select value={form.orderType} onChange={(event) => setForm({ ...form, orderType: event.target.value })}>{['mostrador','domicilio','recoger'].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Pago<select value={form.paymentMethod} onChange={(event) => setForm({ ...form, paymentMethod: event.target.value, status: event.target.value === 'plataformas' ? 'pendiente' : form.status })}>{ADMIN_PAYMENT_METHODS.map((method) => <option value={method.value} key={method.value}>{method.label}</option>)}</select></label>
           <label>Estado<select value={form.status} disabled={form.paymentMethod === 'plataformas'} onChange={(event) => setForm({ ...form, status: event.target.value })}>{['pendiente','pagado','cancelado'].map((value) => <option key={value}>{value}</option>)}</select></label>
           <textarea placeholder="Notas del pedido" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} />
-          <button type="button" disabled={isSaving || !cart.length} onClick={save}>{isSaving ? 'Guardando...' : 'Guardar pedido'}</button>
+          <button type="button" disabled={isSaving || !cart.length || discountInvalid} onClick={save}>{isSaving ? 'Guardando...' : 'Guardar pedido'}</button>
           {status && <p role="status">{status}</p>}
           <button type="button" className="button--ghost" disabled={!lastOrder || isSaving} onClick={() => printReceipt(lastOrder)}>Imprimir ticket</button>
           <button type="button" className="button--ghost" disabled={!lastOrder || isSaving} onClick={() => downloadReceiptPdf(lastOrder)}>Descargar PDF</button>
@@ -2072,7 +2114,7 @@ function HistoryTable({ title, headers, rows }) {
   return <div className="panel"><h3>{title}</h3><div className="orders-table-wrap"><table className="orders-table"><thead><tr>{headers.map((header) => <th key={header}>{header}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div></div>;
 }
 
-function AdminSection({ menu, setMenu, business, setBusiness, productImages, refreshProductImages, productImagesError, dataSource, setDataSource }) {
+function AdminSection({ menu, sellingMenu = menu, onPromotionsChanged, setMenu, business, setBusiness, productImages, refreshProductImages, productImagesError, dataSource, setDataSource }) {
   const [adminSession, setAdminSession] = useState(null);
   const [adminProfile, setAdminProfile] = useState(null);
   const adminProfileRef = useRef(null);
@@ -2546,99 +2588,52 @@ function AdminSection({ menu, setMenu, business, setBusiness, productImages, ref
         </form>
         <div className="panel narrow admin-update-summary">
           <strong>Actualizaciones</strong>
-          <p>Ya puedes guardar cambios en tickets, elegir combos y quitar ingredientes al capturar pedidos.</p>
-          <p>Los pedidos del portal llegan al panel para confirmar e imprimir. El corte se puede imprimir por fecha o rango.</p>
-        </div>
-        <div className="panel narrow admin-update-summary">
-          <strong>Actualizaciones del panel</strong>
-          <ul>
-            <li>Confirmación de pedidos del portal con método y estado de pago.</li>
-            <li>Tickets editables con productos, precios, cantidades y notas.</li>
-            <li>Impresión de corte con las ventas de las fechas consultadas.</li>
-          </ul>
+          <p>Panel organizado por secciones, buscador de productos fijo y pedidos no realizados que puedes archivar.</p>
+          <p>Promociones con vigencia y combos, descuentos al capturar y límite configurable por el administrador.</p>
         </div>
       </section>
     );
   }
 
-  if (adminView === 'captura') return <ManualOrderCapture menu={menu} onBack={() => setAdminView('inicio')} onSaved={loadOrders} adminSession={adminSession} adminProfile={adminProfile} />;
-  if (adminView === 'cortes') return <AdminCuts onBack={() => setAdminView('inicio')} />;
-  if (adminView === 'historico') return <SalesHistory onBack={() => setAdminView('inicio')} />;
-
   const filteredProductMenu = menu.map((category) => ({ ...category, items: category.items.filter((item) => (productFilterCategory === 'all' || category.id === productFilterCategory) && item.name.toLowerCase().includes(productSearch.trim().toLowerCase())) })).filter((category) => category.items.length);
   const filteredProductCount = filteredProductMenu.reduce((sum, category) => sum + category.items.length, 0);
 
   return (
-    <section id="admin" className="section admin-grid">
-      <div className="panel admin-full admin-primary-actions">
-        <div><p className="eyebrow">Acciones principales</p><h2>Operación de mostrador</h2></div>
-        <div className="admin-actions"><button type="button" onClick={() => setAdminView('captura')}>Capturar pedido</button><button type="button" className="button--ghost" onClick={() => setAdminView('cortes')}>Corte</button><button type="button" className="button--ghost" onClick={() => setAdminView('historico')}>Histórico de ventas</button></div>
-      </div>
+    <section id="admin" className="section admin-workspace">
+      <div className="admin-workspace-heading"><div><p className="eyebrow">El Punto · Food To Go</p><h1>Administración</h1></div><span className="small-note">{adminProfile?.display_name || adminProfile?.email || adminSession.user?.email}</span></div>
+      <nav className="admin-navigation" aria-label="Secciones de administración">
+        {[['inicio','Pedidos'],['captura','Capturar pedido'],['cortes','Corte'],['historico','Histórico'],['productos','Productos'],['promociones','Promociones'],['categorias','Categorías'],['opciones','Opciones'],['config','Configuración']].map(([view,label]) => <button type="button" key={view} aria-current={adminView === view ? 'page' : undefined} className={adminView === view ? 'admin-navigation-active' : 'button--ghost'} onClick={() => { if (adminView === view) return; setAdminView(view); window.scrollTo({ top: 0, behavior: 'instant' }); }}>{label}</button>)}
+      </nav>
+      {adminStatus && <p className="admin-workspace-status" role="status">{adminStatus}</p>}
+      <div className="admin-workspace-content">
+      {adminView === 'captura' && <ManualOrderCapture menu={sellingMenu} onBack={() => setAdminView('inicio')} onSaved={loadOrders} adminSession={adminSession} adminProfile={adminProfile} />}
+      {adminView === 'cortes' && <AdminCuts onBack={() => setAdminView('inicio')} />}
+      {adminView === 'historico' && <SalesHistory onBack={() => setAdminView('inicio')} />}
+      {adminView === 'promociones' && <PromotionsPanel menu={menu} request={adminRequest} formatMoney={formatMoney} onChanged={onPromotionsChanged} />}
+      {adminView === 'config' && <>
+      <DiscountSettings request={adminRequest} />
       <div className="panel">
-        <div className="section__heading compact">
-          <p className="eyebrow">Admin</p>
-          <h2>Config del negocio</h2>
-        </div>
+        <div className="section__heading compact"><p className="eyebrow">Negocio</p><h2>Configuración del negocio</h2></div>
         <div className="form-grid one">
-          <label>
-            Nombre
-            <input value={business.name} onChange={(event) => setBusiness({ ...business, name: event.target.value })} />
-          </label>
-          <label>
-            Subtítulo
-            <input value={business.subtitle} onChange={(event) => setBusiness({ ...business, subtitle: event.target.value })} />
-          </label>
-          <label>
-            WhatsApp con lada país
-            <input value={business.whatsapp} onChange={(event) => setBusiness({ ...business, whatsapp: event.target.value })} placeholder="52614..." />
-          </label>
-          <label>
-            Ubicación base
-            <input value={business.address} onChange={(event) => setBusiness({ ...business, address: event.target.value })} />
-          </label>
-          <label>
-            Link Google Maps
-            <input value={business.googleMapsUrl || ''} onChange={(event) => setBusiness({ ...business, googleMapsUrl: event.target.value })} placeholder="https://maps.app.goo.gl/..." />
-          </label>
-          <label>
-            Wallet BTC (opcional)
-            <input value={business.cryptoBtcWallet || ''} onChange={(event) => setBusiness({ ...business, cryptoBtcWallet: event.target.value })} />
-          </label>
-          <label>
-            Wallet ETH (opcional)
-            <input value={business.cryptoEthWallet || ''} onChange={(event) => setBusiness({ ...business, cryptoEthWallet: event.target.value })} />
-          </label>
-          <label>
-            Wallet USDT TRC20 (opcional)
-            <input value={business.cryptoUsdtTrc20Wallet || ''} onChange={(event) => setBusiness({ ...business, cryptoUsdtTrc20Wallet: event.target.value })} />
-          </label>
-          <label>
-            Nota cripto (opcional)
-            <input value={business.cryptoNote || ''} onChange={(event) => setBusiness({ ...business, cryptoNote: event.target.value })} />
-          </label>
-          <button type="button" className="button--ghost" onClick={() => persistSettings(business)}>Guardar configuración en Supabase</button>
-          <p className="small-note">Fuente actual: {dataSource}. {adminStatus}</p>
-          {isSupabaseConfigured && dataSource !== 'supabase-admin' && <p className="small-note warning-note">Admin esperando datos reales de Supabase; no uses datos locales/cacheados para editar productos.</p>}
+          <label>Nombre<input value={business.name} onChange={(event) => setBusiness({ ...business, name: event.target.value })} /></label>
+          <label>Subtítulo<input value={business.subtitle} onChange={(event) => setBusiness({ ...business, subtitle: event.target.value })} /></label>
+          <label>WhatsApp con lada país<input value={business.whatsapp} onChange={(event) => setBusiness({ ...business, whatsapp: event.target.value })} /></label>
+          <label>Ubicación base<input value={business.address} onChange={(event) => setBusiness({ ...business, address: event.target.value })} /></label>
+          <label>Link Google Maps<input value={business.googleMapsUrl || ''} onChange={(event) => setBusiness({ ...business, googleMapsUrl: event.target.value })} /></label>
+          <details className="admin-advanced"><summary>Pagos con criptomonedas</summary><div className="form-grid one">{[['cryptoBtcWallet','Wallet BTC'],['cryptoEthWallet','Wallet ETH'],['cryptoUsdtTrc20Wallet','Wallet USDT TRC20'],['cryptoNote','Nota cripto']].map(([key,label]) => <label key={key}>{label}<input value={business[key] || ''} onChange={(event) => setBusiness({ ...business, [key]: event.target.value })} /></label>)}</div></details>
+          <button type="button" className="button--ghost" onClick={() => persistSettings(business)}>Guardar configuración</button>
         </div>
       </div>
+      <div className="panel metrics"><p className="eyebrow">Métricas del navegador</p><div className="metric-grid"><Metric label="Visitas" value={metrics.visits} /><Metric label="Usuarios únicos" value={metrics.uniqueSessions} /><Metric label="Agregados al carrito" value={metrics.addToCart} /><Metric label="Pedidos enviados" value={metrics.orderRequests} /></div><p className="small-note">Estas métricas corresponden a este navegador.</p></div>
+      </>}
 
+      {adminView === 'inicio' && <>
+      <div className="admin-overview"><div><h2>Pedidos del portal</h2><p>Revisa los pedidos nuevos y registra las ventas de mostrador.</p></div><button type="button" onClick={() => setAdminView('captura')}>Capturar pedido</button></div>
       {platformSummary && <PendingPlatformsCard summary={platformSummary} onShowDetail={() => setAdminView('cortes')} />}
-
-      <div className="panel metrics">
-        <p className="eyebrow">Métricas</p>
-        <div className="metric-grid">
-          <Metric label="Visitas" value={metrics.visits} />
-          <Metric label="Usuarios únicos" value={metrics.uniqueSessions} />
-          <Metric label="Agregados al carrito" value={metrics.addToCart} />
-          <Metric label="Pedidos enviados" value={metrics.orderRequests} />
-        </div>
-        <p className="small-note">Métricas locales del navegador. Para métricas reales usa Google Analytics, Plausible o backend.</p>
-      </div>
-
-
       <PortalInbox onConfirmed={async () => { await loadOrders(); await loadPlatformSummary(); }} />
+      </>}
 
-      <div className="panel admin-full">
+      {adminView === 'categorias' && <div className="panel admin-full">
         <div className="admin-header">
           <div>
             <p className="eyebrow">Categorías</p>
@@ -2668,21 +2663,19 @@ function AdminSection({ menu, setMenu, business, setBusiness, productImages, ref
           <input placeholder="Nueva categoría (ej. Combos)" value={newCategoryName} onChange={(event) => setNewCategoryName(event.target.value)} />
           <button type="button" onClick={() => { addCategoryByName(newCategoryName); setNewCategoryName(''); }}>Agregar categoría</button>
         </div>
-      </div>
+      </div>}
 
-      <OptionTemplatesLibrary templates={optionTemplates} status={templatesStatus} onReload={loadOptionTemplates} onSave={saveOptionTemplate} onDelete={deleteOptionTemplate} />
+      {adminView === 'opciones' && <OptionTemplatesLibrary templates={optionTemplates} status={templatesStatus} onReload={loadOptionTemplates} onSave={saveOptionTemplate} onDelete={deleteOptionTemplate} />}
 
-      <div className="panel admin-full">
+      {adminView === 'productos' && <div className="panel admin-full admin-products-panel">
         <div className="admin-header">
           <div>
             <p className="eyebrow">Productos</p>
-            <h2>Menú editable</h2>
+            <h2>Productos del menú</h2>
           </div>
           <div className="admin-actions">
             <button className="button--ghost" onClick={reloadAdminMenu}>Recargar Supabase</button>
-            <button className="button--ghost" onClick={migrateLocalMenu}>Migrar menú local a Supabase</button>
-            <button className="button--ghost" onClick={() => { setJsonDraft(JSON.stringify(menu, null, 2)); setJsonMode(!jsonMode); }}>{jsonMode ? 'Vista normal' : 'Editar JSON'}</button>
-            <button className="button--danger" onClick={resetMenu}>Reset menú</button>
+            <details className="admin-advanced"><summary>Herramientas avanzadas</summary><div className="admin-actions"><button className="button--ghost" onClick={migrateLocalMenu}>Migrar menú local a Supabase</button><button className="button--ghost" onClick={() => { setJsonDraft(JSON.stringify(menu, null, 2)); setJsonMode(!jsonMode); }}>{jsonMode ? 'Vista normal' : 'Editar JSON'}</button><button className="button--danger" onClick={resetMenu}>Reset menú</button></div></details>
           </div>
         </div>
 
@@ -2695,8 +2688,8 @@ function AdminSection({ menu, setMenu, business, setBusiness, productImages, ref
           </div>
         ) : (
           <>
-            <div className="product-admin-filters"><label>Categoría<select value={productFilterCategory} onChange={(event) => setProductFilterCategory(event.target.value)}><option value="all">Todas las categorías</option>{adminCategories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><label>Buscar producto<input value={productSearch} onChange={(event) => setProductSearch(event.target.value)} placeholder="Nombre del producto…" /></label><span className="small-note">{filteredProductCount} resultado(s)</span></div>
-            <div className="add-product">
+            <div className="product-admin-filters"><label>Buscar producto<input type="search" value={productSearch} onChange={(event) => setProductSearch(event.target.value)} placeholder="Escribe el nombre del producto…" /></label><label>Categoría<select value={productFilterCategory} onChange={(event) => setProductFilterCategory(event.target.value)}><option value="all">Todas las categorías</option>{adminCategories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><span className="small-note" role="status">{filteredProductCount} resultado(s)</span></div>
+            <details className="new-product-disclosure"><summary>Agregar producto</summary><div className="add-product">
               <select value={newProduct.categoryId} required onChange={(event) => setNewProduct({ ...newProduct, categoryId: event.target.value })}>
                 <option value="" disabled>Elige categoría</option>
                 {adminCategories.filter((category) => category.supabaseCategoryId && category.id !== 'sin-categoria' && category.active !== false).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
@@ -2706,13 +2699,14 @@ function AdminSection({ menu, setMenu, business, setBusiness, productImages, ref
               <input placeholder="Descripción" value={newProduct.description} onChange={(event) => setNewProduct({ ...newProduct, description: event.target.value })} />
               <input placeholder="Ingredientes separados por coma" value={newProduct.ingredients} onChange={(event) => setNewProduct({ ...newProduct, ingredients: event.target.value })} />
               <button onClick={addProduct}>Agregar</button>
-            </div>
+            </div></details>
 
             {filteredProductCount === 0 && <div className="empty-state">No existen productos que coincidan con la búsqueda y categoría seleccionadas.</div>}
             {filteredProductMenu.map((category) => (
               <div key={category.id} className="admin-category">
                 <h3>{category.name}</h3>
                 {category.items.map((item) => (
+                  <ProductEditorDisclosure key={productImageKey(item) || item.id} item={item}>
                   <AdminProductEditor
                     key={productImageKey(item) || item.id}
                     item={item}
@@ -2727,14 +2721,21 @@ function AdminSection({ menu, setMenu, business, setBusiness, productImages, ref
                     refreshProductImages={refreshProductImages}
                     productImagesError={productImagesError}
                   />
+                  </ProductEditorDisclosure>
                 ))}
               </div>
             ))}
           </>
         )}
+      </div>}
       </div>
     </section>
   );
+}
+
+function ProductEditorDisclosure({ item, children }) {
+  const [open, setOpen] = useState(false);
+  return <details className="product-editor-disclosure" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}><summary><span><strong>{item.name}</strong><small>{item.available === false ? 'Agotado' : 'Disponible'} · Editar producto</small></span><b>{formatMoney(getEffectivePrice(item))}</b></summary>{open && children}</details>;
 }
 
 
