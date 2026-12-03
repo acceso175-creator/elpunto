@@ -379,3 +379,30 @@ espera de más de 15 segundos muestran reintento y acceso a WhatsApp. El HTML
 incluye un indicador inicial para el tiempo previo a cargar React, y las
 animaciones respetan la preferencia de movimiento reducido.
 
+## Fotos de los combos
+
+Los combos muestran un carrusel con las imágenes de todos sus componentes,
+sin repetir URLs. Se muestra primero una foto de cada producto antes de sus
+fotos adicionales. Se conservan los registros de imágenes de Supabase al
+normalizar el menú y se incorporan las fotos recién cargadas en el admin.
+Si ningún componente tiene fotos, el combo muestra un espacio neutral con texto.
+
+En **Promociones → Combo → Fotos del combo** se pueden seleccionar hasta cinco
+fotos JPEG, PNG o WebP, de hasta 2 MB cada una, incluso al crear el combo.
+Las fotos se suben al guardar; cancelar no cambia las fotos guardadas. Las
+personalizadas sustituyen el carrusel automático solo para ese combo. **Usar
+fotos de los productos** vuelve al carrusel automático al guardar.
+
+No requiere SQL adicional. `admin-promotion-images` utiliza el bucket existente
+(`SUPABASE_STORAGE_BUCKET`, por defecto `product-images`) y una carpeta exclusiva
+`promotions/<uuid>/`. Solo los roles que administran precios pueden escribir.
+El servidor verifica tipo, tamaño y firma del archivo; cinco posiciones con
+`upsert: false` mantienen el límite con cargas concurrentes. Los clientes no
+eligen rutas de Storage. Las URLs incluyen versión para evitar fotos antiguas
+al reutilizar una posición. La consulta pública solo expone URLs de los combos
+activos; el cálculo de precios no consulta Storage.
+
+Una carga parcialmente fallida conserva el ID del combo y las fotos pendientes
+para reintentar sin crear otra promoción. El carrusel incluye controles con
+etiquetas accesibles y permite cambiar de foto deslizando en el teléfono.
+

@@ -14,6 +14,7 @@ import { promotionalMenu, roundMoney } from './lib/promotions.js';
 import { loadInitialMenu, loadPublicPromotions } from './lib/menuLoading.js';
 import MenuLoadingScreen from './MenuLoadingScreen.jsx';
 import AdminNavigation from './admin/AdminNavigation.jsx';
+import { normalizeProductImages } from './lib/productImages.js';
 
 const STORAGE = {
   menu: 'elpunto_menu_v1',
@@ -256,7 +257,7 @@ function normalizeMenu(menu) {
       discountActive: item.discountActive ?? item.discount_active ?? false,
       isSupabaseProduct: item.isSupabaseProduct === true,
       supabaseProductId: item.isSupabaseProduct === true && isUuid(item.supabaseProductId || item.id) ? (item.supabaseProductId || item.id) : undefined,
-      images: Array.isArray(item.images) ? item.images.filter((image) => typeof image === 'string' && !image.startsWith('data:')) : [],
+      images: normalizeProductImages(item.images),
       ingredients: normalizeIngredients(item.ingredients),
       optionGroups: Array.isArray(item.optionGroups) ? item.optionGroups : []
     }))
@@ -617,7 +618,7 @@ function App() {
     document.addEventListener('visibilitychange', visibleRefresh);
     return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', visibleRefresh); };
   }, []);
-  const sellingMenu = useMemo(() => promotionalMenu(menu, promotions, promotionNow), [menu, promotions, promotionNow]);
+  const sellingMenu = useMemo(() => promotionalMenu(menu.map((category) => ({ ...category, items: category.items.map((item) => ({ ...item, images: productImages[productImageKey(item)] ?? item.images })) })), promotions, promotionNow), [menu, productImages, promotions, promotionNow]);
 
   useEffect(() => {
     ensureSessionMetric();
@@ -899,9 +900,12 @@ function ProductCard({ item, categoryId, addToCart, images }) {
   const [imageIndex, setImageIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
-  const [productFallbackError, setProductFallbackError] = useState(false);
-  const imageUrls = images.map((image) => image.image_url || image.imageUrl).filter(Boolean);
-  const displayImageUrls = imageUrls.length > 0 ? imageUrls : (productFallbackError ? [] : [PORTAL_IMAGES.product]);
+  const [failedImages, setFailedImages] = useState([]);
+  const touchStart = useRef(null);
+  const lastImageSwipe = useRef(0);
+  const imageUrls = normalizeProductImages(images).map((image) => image.image_url).filter((url) => !failedImages.includes(url));
+  const isCombo = String(item.id).startsWith('promo:');
+  const displayImageUrls = imageUrls.length > 0 ? imageUrls : (isCombo || failedImages.includes(PORTAL_IMAGES.product) ? [] : [PORTAL_IMAGES.product]);
   const removableIngredients = removableIngredientNames(item.ingredients);
   const optionList = productOptions(item);
   const optionGroups = activeOptionGroups(item);
@@ -952,7 +956,7 @@ function ProductCard({ item, categoryId, addToCart, images }) {
   }
 
   function openImageLightbox(index = imageIndex) {
-    if (!displayImageUrls.length) return;
+    if (!displayImageUrls.length || Date.now() - lastImageSwipe.current < 400) return;
     setLightboxIndex(index);
     setLightboxOpen(true);
   }
@@ -1028,7 +1032,12 @@ function ProductCard({ item, categoryId, addToCart, images }) {
 
   return (
     <article className={`product ${!item.available ? 'product--disabled' : ''}`}>
-      <div className="product-media">
+      <div className="product-media" role="group" aria-label={`Fotos de ${item.name}`} onTouchStart={(event) => { touchStart.current = event.touches.length === 1 ? { x: event.touches[0].clientX, y: event.touches[0].clientY } : null; }} onTouchEnd={(event) => {
+        const start = touchStart.current; touchStart.current = null;
+        if (!start || displayImageUrls.length < 2 || !event.changedTouches.length) return;
+        const dx = event.changedTouches[0].clientX - start.x, dy = event.changedTouches[0].clientY - start.y;
+        if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.3) { lastImageSwipe.current = Date.now(); setImageIndex((current) => (current + (dx < 0 ? 1 : -1) + displayImageUrls.length) % displayImageUrls.length); }
+      }}>
         {displayImageUrls.length > 0 ? (
           <>
             <button type="button" className="product-media__open" onClick={() => openImageLightbox(imageIndex)} aria-label={`Ver imagen de ${item.name} en grande`}>
@@ -1036,19 +1045,19 @@ function ProductCard({ item, categoryId, addToCart, images }) {
                 src={displayImageUrls[imageIndex]}
                 alt={item.name}
                 className="product-media__image"
-                onError={() => { if (!imageUrls.length) setProductFallbackError(true); }}
+                onError={() => { const failed = displayImageUrls[imageIndex]; if (failed) setFailedImages((current) => [...new Set([...current, failed])]); }}
               />
             </button>
             {displayImageUrls.length > 1 && (
               <div className="product-media__controls">
-                <button type="button" className="button--ghost" onClick={() => setImageIndex((imageIndex - 1 + displayImageUrls.length) % displayImageUrls.length)}>‹</button>
-                <span>{imageIndex + 1}/{displayImageUrls.length}</span>
-                <button type="button" className="button--ghost" onClick={() => setImageIndex((imageIndex + 1) % displayImageUrls.length)}>›</button>
+                <button type="button" className="button--ghost" aria-label={`Foto anterior de ${item.name}`} onClick={() => setImageIndex((imageIndex - 1 + displayImageUrls.length) % displayImageUrls.length)}>‹</button>
+                <span aria-live="polite">{imageIndex + 1}/{displayImageUrls.length}</span>
+                <button type="button" className="button--ghost" aria-label={`Siguiente foto de ${item.name}`} onClick={() => setImageIndex((imageIndex + 1) % displayImageUrls.length)}>›</button>
               </div>
             )}
           </>
         ) : (
-          <div className="product-media__placeholder" aria-hidden="true" />
+          <div className="product-media__placeholder">{isCombo ? 'Fotos del combo próximamente' : null}</div>
         )}
       </div>
       <div className="product__top">
@@ -2622,7 +2631,7 @@ function AdminSection({ menu, sellingMenu = menu, onPromotionsChanged, setMenu, 
       {adminView === 'captura' && <ManualOrderCapture menu={sellingMenu} onBack={() => setAdminView('inicio')} onSaved={loadOrders} adminSession={adminSession} adminProfile={adminProfile} />}
       {adminView === 'cortes' && <AdminCuts onBack={() => setAdminView('inicio')} />}
       {adminView === 'historico' && <SalesHistory onBack={() => setAdminView('inicio')} />}
-      {adminView === 'promociones' && <PromotionsPanel menu={menu} request={adminRequest} formatMoney={formatMoney} onChanged={onPromotionsChanged} />}
+      {adminView === 'promociones' && <PromotionsPanel menu={menu} productImages={productImages} request={adminRequest} formatMoney={formatMoney} onChanged={onPromotionsChanged} />}
       {adminView === 'config' && <>
       <DiscountSettings request={adminRequest} />
       <div className="panel">

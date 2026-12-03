@@ -863,6 +863,16 @@ main { padding-bottom: 6rem; }
 .product-media { position: relative; overflow: hidden; border-radius: 16px; }
 .product-media__controls { position: absolute; left: 0.6rem; right: 0.6rem; bottom: 0.6rem; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .product-media__controls button { padding: 0.35rem 0.65rem; min-width: 2.2rem; }
+.product-media__controls button { min-width: 44px; min-height: 44px; background: rgba(20, 27, 31, .94); }
+.product-media__placeholder { display: grid; place-items: center; padding: 1rem; text-align: center; }
+.promotion-fields { display: grid; gap: 1rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.combo-image-editor { min-width: 0; display: grid; gap: .8rem; border: 1px solid var(--line); border-radius: 16px; padding: 1rem; }
+.combo-image-editor legend { font-weight: 800; padding-inline: .35rem; }
+.combo-image-preview-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: .65rem; max-height: 340px; overflow-y: auto; }
+.combo-image-preview-list > * { min-width: 0; }
+.combo-image-preview-list small { overflow-wrap: anywhere; color: var(--muted); }
+.combo-image-editor input[type="file"] { width: 100%; min-width: 0; font-size: .875rem; }
+.combo-image-editor button { min-height: 44px; }
 .product-media__controls span { padding: 0.25rem 0.55rem; border-radius: 999px; background: rgba(8, 10, 11, 0.72); color: var(--text); font-size: 0.78rem; font-weight: 900; }
 .product-media__open {
   display: block;

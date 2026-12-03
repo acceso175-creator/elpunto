@@ -3,6 +3,7 @@ import { isAuthError, requireAdmin } from './_shared/requireAdmin.js';
 import { isUuid, badRequest } from './_shared/portalCart.js';
 import { loadPromotions, mayManagePricing, migrationError, missingTable } from './_shared/promotions.js';
 import { resolveDiscountConflicts, promotionWriteError } from './_shared/promotionConflicts.js';
+import { withPromotionImages } from './_shared/promotionImages.js';
 
 export async function handler(event) {
   try {
@@ -10,7 +11,7 @@ export async function handler(event) {
     if (isAuthError(admin)) return json(admin.statusCode, admin.body);
     const supabase = getSupabaseAdmin();
     if (!mayManagePricing(admin)) return json(403, { error: 'Solo un administrador puede administrar promociones.' });
-    if (event.httpMethod === 'GET') return json(200, { promotions: await loadPromotions(supabase, { all: true }) });
+    if (event.httpMethod === 'GET') return json(200, { promotions: await withPromotionImages(supabase, await loadPromotions(supabase, { all: true })) });
     if (!['POST', 'PATCH'].includes(event.httpMethod)) return json(405, { error: 'Método no permitido.' });
     const body = parseBody(event);
     if (event.httpMethod === 'PATCH' && !isUuid(body.id)) throw badRequest('Promoción inválida.');

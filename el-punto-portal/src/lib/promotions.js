@@ -1,5 +1,6 @@
 // Shared by the menu and Netlify: schedule boundaries and combo option IDs
 // must agree when an order is priced again on the server.
+import { comboImages } from './productImages.js';
 export const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 export function promotionState(promotion, now = Date.now()) {
   if (!promotion.enabled) return 'paused';
@@ -60,7 +61,7 @@ export function comboProduct(promo, products) {
     description: parts.map(({ product, quantity }) => `${quantity}× ${product.name}`).join(' + '),
     price: regular, discountPrice: Number(promo.combo_price), discountActive: true,
     available: true, badge: 'Combo por tiempo limitado', optionGroups: groups, optionGroupsLoaded: true,
-    options: [], ingredients, images: parts[0].product.images || [],
+    options: [], ingredients, images: comboImages(promo, products),
     cost: parts.every(({ product }) => product.cost != null && Number.isFinite(Number(product.cost))) ? roundMoney(parts.reduce((sum, { product, quantity }) => sum + Number(product.cost) * quantity, 0)) : null
   };
 }
