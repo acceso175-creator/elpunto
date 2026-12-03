@@ -348,3 +348,34 @@ edición, archivo, concurrencia y webhooks de Stripe. `npm run build` compila el
 frontend para Netlify. La revisión visual interactiva y ejecutar la migración
 requieren acceso al navegador y a Supabase.
 
+## Promociones sobre productos rebajados y carga inicial
+
+Ejecuta `supabase/promotion_discount_policy.sql` en instalaciones que ya tenían
+promociones. Solo agrega `promotions.discount_mode`; conserva productos y ventas.
+La instalación completa también incluye esta columna.
+
+Al guardar o reactivar una promoción porcentual con productos rebajados, aparece
+un diálogo que muestra sus nombres y los dos precios posibles. **Quitar descuento
+y aplicar promo** usa temporalmente el precio normal como base; **Aplicar promo
+sobre el descuento** calcula el porcentaje sobre el precio ya rebajado. El precio
+anterior regresa al finalizar o pausar la promoción. Los productos no se modifican.
+Las promociones anteriores conservan la regla de mejor precio hasta elegir una
+política nueva. Los combos mantienen su precio fijo.
+
+El servidor exige una decisión antes de activar y verifica que los precios no
+hayan cambiado mientras estaba abierto el diálogo. Si cambian, muestra los nuevos
+importes para confirmar otra vez. Tienda, captura y checkout calculan la misma
+política. El porcentaje de dos promociones programadas no se aplica en cascada.
+
+En móvil, un selector permite acceder a todas las secciones del admin sin una
+barra de pestañas recortada. Los filtros se desplazan dentro de su contenedor;
+las rejillas y tarjetas respetan el ancho disponible. La altura real de la
+navegación determina la posición fija del buscador.
+
+La carga inicial muestra una pantalla de El Punto mientras llegan productos,
+opciones y promociones. No muestra el mensaje de categoría vacía durante la
+consulta. Una respuesta realmente vacía sigue siendo válida. Los errores o una
+espera de más de 15 segundos muestran reintento y acceso a WhatsApp. El HTML
+incluye un indicador inicial para el tiempo previo a cargar React, y las
+animaciones respetan la preferencia de movimiento reducido.
+

@@ -2,6 +2,7 @@ import { getSupabaseAdmin, json, parseBody } from './_supabaseAdmin.js';
 import { isAuthError, requireAdmin } from './_shared/requireAdmin.js';
 import { isUuid, badRequest } from './_shared/portalCart.js';
 import { loadPromotions, mayManagePricing, migrationError, missingTable } from './_shared/promotions.js';
+import { resolveDiscountConflicts, promotionWriteError } from './_shared/promotionConflicts.js';
 
 export async function handler(event) {
   try {
@@ -15,8 +16,19 @@ export async function handler(event) {
     if (event.httpMethod === 'PATCH' && !isUuid(body.id)) throw badRequest('Promoción inválida.');
     if (event.httpMethod === 'PATCH' && body.action === 'toggle') {
       if (typeof body.enabled !== 'boolean') throw badRequest('Estado de promoción inválido.');
-      const changed = await supabase.from('promotions').update({ enabled: body.enabled, updated_by: admin.userId, updated_at: new Date().toISOString() }).eq('id', body.id).select().maybeSingle();
-      if (changed.error) { if (missingTable(changed.error)) throw migrationError(); throw changed.error; }
+      const patch = { enabled: body.enabled, updated_by: admin.userId, updated_at: new Date().toISOString() };
+      if (body.enabled) {
+        const existing = await supabase.from('promotions').select('*').eq('id', body.id).maybeSingle();
+        if (existing.error) { if (missingTable(existing.error)) throw migrationError(); throw existing.error; }
+        if (!existing.data) throw badRequest('La promoción ya no existe.', 404);
+        if (existing.data.kind === 'percentage') {
+          const products = await supabase.from('products').select('id, name, price, discount_price, discount_active, updated_at').in('id', existing.data.product_ids);
+          if (products.error) throw products.error;
+          patch.discount_mode = resolveDiscountConflicts(products.data || [], { ...existing.data, enabled: true }, body);
+        }
+      }
+      const changed = await supabase.from('promotions').update(patch).eq('id', body.id).select().maybeSingle();
+      if (changed.error) { if (missingTable(changed.error)) throw migrationError(); throw promotionWriteError(changed.error); }
       if (!changed.data) throw badRequest('La promoción ya no existe.', 404);
       return json(200, { promotion: changed.data });
     }
@@ -36,16 +48,17 @@ export async function handler(event) {
       if (body.combo_price === '' || body.combo_price == null || !Number.isFinite(payload.combo_price) || payload.combo_price < 0 || Math.abs(Math.round(payload.combo_price * 100) - payload.combo_price * 100) > 0.00001) throw badRequest('El precio del combo debe ser positivo o cero y tener máximo dos decimales.');
     }
     const ids = payload.kind === 'combo' ? payload.combo_items.map((part) => part.product_id) : payload.product_ids;
-    const products = await supabase.from('products').select('id, price').in('id', ids);
+    const products = await supabase.from('products').select('id, name, price, discount_price, discount_active, updated_at').in('id', ids);
     if (products.error) throw products.error;
     if ((products.data || []).length !== ids.length || products.data.some((product) => !(Number(product.price) > 0))) throw badRequest('Los productos seleccionados deben existir y tener precio.');
     if (payload.kind === 'combo') {
       const regular = payload.combo_items.reduce((sum, item) => sum + Number(products.data.find((product) => product.id === item.product_id).price) * item.quantity, 0);
       if (payload.combo_price >= Math.round(regular * 100) / 100) throw badRequest('El combo debe costar menos que sus productos por separado.');
     }
+    payload.discount_mode = resolveDiscountConflicts(products.data || [], payload, body);
     const result = event.httpMethod === 'POST' ? await supabase.from('promotions').insert({ ...payload, created_by: admin.userId }).select().single() : await supabase.from('promotions').update(payload).eq('id', body.id).select().maybeSingle();
-    if (result.error) { if (missingTable(result.error)) throw migrationError(); throw result.error; }
+    if (result.error) { if (missingTable(result.error)) throw migrationError(); throw promotionWriteError(result.error); }
     if (!result.data) throw badRequest('La promoción ya no existe.', 404);
     return json(event.httpMethod === 'POST' ? 201 : 200, { promotion: result.data });
-  } catch (error) { return json(error.statusCode || 500, { error: error.message || 'No se pudo guardar la promoción.' }); }
+  } catch (error) { return json(error.statusCode || 500, { error: error.message || 'No se pudo guardar la promoción.', ...(error.code === 'PROMOTION_DISCOUNT_CONFLICT' ? { code: error.code, conflicts: error.conflicts, conflictToken: error.conflictToken, promotion: error.promotion } : {}) }); }
 }

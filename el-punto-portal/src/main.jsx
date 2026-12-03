@@ -11,6 +11,9 @@ import PortalOrdersInbox from './admin/PortalOrdersInbox.jsx';
 import PromotionsPanel from './admin/PromotionsPanel.jsx';
 import DiscountSettings from './admin/DiscountSettings.jsx';
 import { promotionalMenu, roundMoney } from './lib/promotions.js';
+import { loadInitialMenu, loadPublicPromotions } from './lib/menuLoading.js';
+import MenuLoadingScreen from './MenuLoadingScreen.jsx';
+import AdminNavigation from './admin/AdminNavigation.jsx';
 
 const STORAGE = {
   menu: 'elpunto_menu_v1',
@@ -117,7 +120,7 @@ async function adminRequest(functionName, { method = 'POST', body = {} } = {}) {
     const details = result.supabaseError;
     const message = details ? [details.message, details.code && `Código: ${details.code}`, details.details && `Detalles: ${details.details}`, details.hint && `Sugerencia: ${details.hint}`].filter(Boolean).join(' · ') : result.error || 'Error en función de Netlify.';
     console.error(`[${functionName}]`, result);
-    throw new Error(message);
+    throw Object.assign(new Error(message), { code: result.code, conflicts: result.conflicts, conflictToken: result.conflictToken, promotion: result.promotion });
   }
   return result;
 }
@@ -588,11 +591,13 @@ function App() {
   const [dataSource, setDataSource] = useState(isSupabaseConfigured ? 'loading' : 'local');
   const [promotions, setPromotions] = useState([]);
   const [promotionNow, setPromotionNow] = useState(Date.now());
+  const [menuLoadStatus, setMenuLoadStatus] = useState(isSupabaseConfigured ? 'loading' : 'ready');
+  const [menuLoadError, setMenuLoadError] = useState('');
+  const [menuLoadAttempt, setMenuLoadAttempt] = useState(0);
   async function refreshPromotions() {
-    const response = await fetch('/.netlify/functions/public-promotions', { cache: 'no-store' });
-    if (!response.ok) throw new Error('No se pudieron actualizar las promociones.');
-    const result = await response.json();
-    setPromotions(result.promotions || []); setPromotionNow(Date.now());
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 10000);
+    try { const result = await loadPublicPromotions({ signal: controller.signal }); setPromotions(result); setPromotionNow(Date.now()); }
+    finally { clearTimeout(timeout); }
   }
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -600,14 +605,13 @@ function App() {
     async function refresh() {
       const current = ++sequence;
       setPromotionNow(Date.now());
+      const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 10000);
       try {
-        const response = await fetch('/.netlify/functions/public-promotions', { cache: 'no-store' });
-        if (!response.ok) return;
-        const result = await response.json();
-        if (active && current === sequence) setPromotions(result.promotions || []);
+        const result = await loadPublicPromotions({ signal: controller.signal });
+        if (active && current === sequence) setPromotions(result);
       } catch (error) { console.warn('Promociones:', error.message); }
+      finally { clearTimeout(timeout); }
     }
-    refresh();
     const visibleRefresh = () => { if (document.visibilityState === 'visible') refresh(); };
     const timer = setInterval(visibleRefresh, 30000);
     document.addEventListener('visibilitychange', visibleRefresh);
@@ -645,9 +649,12 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     async function loadSupabaseMenu() {
       if (!isSupabaseConfigured) return;
-      const result = await getMenuData();
+      setMenuLoadStatus('loading'); setMenuLoadError('');
+      try {
+      const result = await loadInitialMenu({ loadMenu: getMenuData, loadPromotions: () => loadPublicPromotions({ signal: controller.signal }), signal: controller.signal });
       if (cancelled) return;
       if (result.business) setBusiness((current) => ({ ...current, ...result.business }));
       if (result.source === 'supabase') {
@@ -660,11 +667,16 @@ function App() {
         });
         setProductImages(grouped);
       }
-      setDataSource(result.source);
+      setPromotions(result.promotions); setPromotionNow(Date.now());
+      setDataSource(result.source); setMenuLoadStatus('ready');
+      } catch (error) {
+        if (cancelled || error.name === 'AbortError') return;
+        controller.abort(); setMenuLoadError(error.message || 'Revisa tu conexión y vuelve a intentarlo.'); setMenuLoadStatus('error');
+      }
     }
     loadSupabaseMenu();
-    return () => { cancelled = true; };
-  }, [setBusiness, setMenu]);
+    return () => { cancelled = true; controller.abort(); };
+  }, [setBusiness, setMenu, menuLoadAttempt]);
 
   const cartTotal = useMemo(() => cart.reduce((sum, item) => sum + calculateLine(item) * item.quantity, 0), [cart]);
   const cartCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
@@ -736,6 +748,8 @@ function App() {
       </main>
     );
   }
+
+  if (menuLoadStatus !== 'ready') return <MenuLoadingScreen error={menuLoadStatus === 'error' ? menuLoadError : ''} onRetry={() => { setMenuLoadStatus('loading'); setMenuLoadAttempt((attempt) => attempt + 1); }} onWhatsApp={() => openBusinessWhatsApp(business)} />;
 
   return (
     <main>
@@ -1735,7 +1749,7 @@ function ManualOrderCapture({ menu, onBack, onSaved, adminSession }) {
       <div className="admin-menu-picker"><div className="capture-product-toolbar"><label>Buscar producto<input type="search" aria-label="Buscar producto" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar producto por nombre…" /></label><div className="capture-category-filters" aria-label="Categorías de productos">{[{ id: 'all', name: 'Todo' }, ...menu].map((category) => <button type="button" className="button--ghost" aria-pressed={categoryFilter === category.id} key={category.id} onClick={() => setCategoryFilter(category.id)}>{category.name}</button>)}</div><a className="capture-cart-link" href="#pedido-actual">Ver pedido · {cart.reduce((sum, item) => sum + item.quantity, 0)} productos · {formatMoney(total)}</a></div>
         {!categories.length && <p className="empty-state">No hay productos con esa búsqueda.</p>}
         {categories.map((category) => <div key={category.id}><h3>{category.name}</h3><div className="admin-product-pick-grid">{category.items.map((product) => <details className="admin-product-pick" key={product.id}>
-          <summary><strong>{product.name}</strong><span>{hasValidDiscount(product) && <del>{formatMoney(product.price)} </del>}{formatMoney(getEffectivePrice(product))}</span><small>Elegir opciones y agregar</small></summary><p>{product.description}</p>
+          <summary><strong>{product.name}</strong><span className="capture-product-price">{hasValidDiscount(product) && <del>{formatMoney(product.price)}</del>}<b>{formatMoney(getEffectivePrice(product))}</b></span><small>Elegir opciones y agregar</small></summary><p>{product.description}</p>
           {activeOptionGroups(product).map((group) => <fieldset key={group.id || group.name}><legend>{group.name}{group.required ? ' *' : ''}</legend><small>{optionGroupInstruction(group)}</small><div className="option-chips">{group.options.map((option) => <button type="button" aria-pressed={(selected[`${product.id}:${group.id || group.name}`] || []).some((item) => item.id === option.id)} className={(selected[`${product.id}:${group.id || group.name}`] || []).some((item) => item.id === option.id) ? 'option-chip option-chip--selected' : 'option-chip'} onClick={() => toggleOption(product, group, option)} key={option.id}>{option.name}{option.priceDelta ? ` +${formatMoney(option.priceDelta)}` : ''}</button>)}</div></fieldset>)}
           {!activeOptionGroups(product).length && productOptions(product).map((option) => <label key={option.name}>{option.name}<select value={legacy[`${product.id}:${option.name}`] ?? option.values?.[0] ?? ''} onChange={(event) => setLegacy((current) => ({ ...current, [`${product.id}:${option.name}`]: event.target.value }))}>{(option.values || []).map((value) => <option key={value}>{value}</option>)}</select></label>)}
           {removableIngredientNames(product.ingredients).length > 0 && <fieldset><legend>Quitar ingredientes</legend><div className="option-chips">{removableIngredientNames(product.ingredients).map((name) => { const checked = (removed[product.id] || []).includes(name); return <button type="button" key={name} aria-pressed={checked} className={checked ? 'option-chip option-chip--selected' : 'option-chip'} onClick={() => setRemoved((current) => ({ ...current, [product.id]: checked ? (current[product.id] || []).filter((value) => value !== name) : [...(current[product.id] || []), name] }))}>Sin {name}</button>; })}</div></fieldset>}
@@ -2140,6 +2154,7 @@ function AdminSection({ menu, sellingMenu = menu, onPromotionsChanged, setMenu, 
   const [productSearch, setProductSearch] = useState('');
   const [optionTemplates, setOptionTemplates] = useState([]);
   const [templatesStatus, setTemplatesStatus] = useState('');
+  const [navigationHeight, setNavigationHeight] = useState(68);
 
   useEffect(() => {
     let mounted = true;
@@ -2599,11 +2614,9 @@ function AdminSection({ menu, sellingMenu = menu, onPromotionsChanged, setMenu, 
   const filteredProductCount = filteredProductMenu.reduce((sum, category) => sum + category.items.length, 0);
 
   return (
-    <section id="admin" className="section admin-workspace">
+    <section id="admin" className="section admin-workspace" style={{ '--admin-nav-height': `${navigationHeight}px` }}>
       <div className="admin-workspace-heading"><div><p className="eyebrow">El Punto · Food To Go</p><h1>Administración</h1></div><span className="small-note">{adminProfile?.display_name || adminProfile?.email || adminSession.user?.email}</span></div>
-      <nav className="admin-navigation" aria-label="Secciones de administración">
-        {[['inicio','Pedidos'],['captura','Capturar pedido'],['cortes','Corte'],['historico','Histórico'],['productos','Productos'],['promociones','Promociones'],['categorias','Categorías'],['opciones','Opciones'],['config','Configuración']].map(([view,label]) => <button type="button" key={view} aria-current={adminView === view ? 'page' : undefined} className={adminView === view ? 'admin-navigation-active' : 'button--ghost'} onClick={() => { if (adminView === view) return; setAdminView(view); window.scrollTo({ top: 0, behavior: 'instant' }); }}>{label}</button>)}
-      </nav>
+      <AdminNavigation view={adminView} onHeightChange={setNavigationHeight} onChange={(view) => { if (adminView === view) return; setAdminView(view); window.scrollTo({ top: 0, behavior: 'instant' }); }} />
       {adminStatus && <p className="admin-workspace-status" role="status">{adminStatus}</p>}
       <div className="admin-workspace-content">
       {adminView === 'captura' && <ManualOrderCapture menu={sellingMenu} onBack={() => setAdminView('inicio')} onSaved={loadOrders} adminSession={adminSession} adminProfile={adminProfile} />}

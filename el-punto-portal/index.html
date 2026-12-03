@@ -6,9 +6,13 @@
     <meta name="theme-color" content="#17110d" />
     <meta name="description" content="Portal de pedidos de El Punto - Desayunos To Go" />
     <title>El Punto | Desayunos To Go</title>
+    <style>
+      html,body{margin:0;background:#080a0b;color:#f5f5f5}.boot-loading{min-height:100svh;display:grid;place-content:center;gap:1rem;text-align:center;padding:1.5rem;box-sizing:border-box;font:16px system-ui,sans-serif}.boot-loading strong{font-size:2rem}.boot-loading span{width:2rem;height:2rem;margin:auto;border:3px solid #33383c;border-top-color:#e02020;border-radius:50%;animation:boot-spin .9s linear infinite}@keyframes boot-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.boot-loading span{animation:none}}
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="boot-loading" role="status"><strong>El Punto</strong><span aria-hidden="true"></span><p>Abriendo el menú…</p><noscript>Activa JavaScript en tu navegador para consultar el menú.</noscript></div></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
+

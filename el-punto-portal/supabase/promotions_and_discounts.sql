@@ -27,6 +27,9 @@ create table if not exists public.promotions (
     or (kind = 'combo' and percentage is null and combo_price is not null and combo_price >= 0 and jsonb_typeof(combo_items) = 'array' and jsonb_array_length(combo_items) > 0))
 );
 create index if not exists promotions_schedule_idx on public.promotions (starts_at, ends_at) where enabled;
+alter table public.promotions
+  add column if not exists discount_mode text not null default 'best_price'
+  check (discount_mode in ('best_price', 'replace', 'stack'));
 alter table public.admin_discount_settings enable row level security;
 alter table public.promotions enable row level security;
 -- Solo las funciones autenticadas escriben, usando service_role en servidor.

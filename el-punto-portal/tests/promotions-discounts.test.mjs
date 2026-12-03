@@ -181,3 +181,73 @@ test('old databases keep the menu working and reject settings writes with migrat
   const result = await settingsApi(request('PATCH', { maxDiscountPercent: 30 }));
   assert.equal(result.statusCode, 503); assert.match(JSON.parse(result.body).error, /promotions_and_discounts.sql/);
 });
+
+test('replacement uses the normal price and stacking uses the discounted price, including server surcharges', async () => {
+  for (const [mode, expected] of [['replace',80],['stack',56]]) {
+    const data = seed([active({ discount_mode: mode })]);
+    Object.assign(data.products[0], { discount_active: true, discount_price: 70 });
+    database = createDatabase(data);
+    const result = await pricePortalCart(database, basicCart());
+    assert.equal(result[0].effective_price, expected);
+    assert.equal(result[0].unit_price, expected + 5);
+    assert.equal(result[0].line_total, (expected + 5) * 2);
+    assert.equal(data.products[0].discount_price, 70);
+    assert.equal(database.state.products[0].discount_active, true);
+    const menu = promotionalMenu([{ id:'menu', items:data.products }], data.promotions);
+    assert.equal(menu[0].items[0].discountPrice, expected);
+  }
+});
+test('the previous individual discount returns on expiry, pause and before a scheduled start', () => {
+  const product = { id:productId, price:100, discount_price:70, discount_active:true };
+  const now = Date.parse('2026-12-03T18:00:00Z');
+  for (const mode of ['replace','stack']) for (const patch of [{enabled:false},{ends_at:'2026-12-03T18:00:00Z'},{starts_at:'2026-12-03T19:00:00Z'}]) {
+    const result = productPromotion(product, [active({discount_mode:mode,...patch})], now);
+    assert.equal(result.price,70); assert.equal(result.promotion,null);
+    assert.equal(product.discount_price,70); assert.equal(product.discount_active,true);
+  }
+});
+test('multiple active promotions choose one price without applying promotional percentages twice', () => {
+  const product = { id:productId, price:100, discount_price:70, discount_active:true };
+  const result = productPromotion(product,[active({discount_mode:'stack',percentage:10}),active({id:'other',discount_mode:'replace',percentage:50})]);
+  assert.equal(result.price,50);
+});
+test('activation asks for a fresh discount decision before creating a promotion and preserves the product discount', async () => {
+  for (const mode of ['replace','stack']) {
+    const data=seed(); Object.assign(data.products[0],{discount_active:true,discount_price:70}); database=createDatabase(data);
+    const first=await promotionApi(request('POST',active()));
+    assert.equal(first.statusCode,409,first.body);
+    const conflict=JSON.parse(first.body);
+    assert.equal(conflict.code,'PROMOTION_DISCOUNT_CONFLICT'); assert.equal(conflict.conflicts[0].name,'Torta'); assert.equal(conflict.conflicts[0].discount_price,70);
+    assert.equal(database.state.promotions.length,0);
+    assert.equal(database.calls.filter((call)=>['insert','update'].includes(call.action)).length,0);
+    const result=await promotionApi(request('POST',{...active(),discount_mode:mode,discount_conflict_token:conflict.conflictToken}));
+    assert.equal(result.statusCode,201,result.body); assert.equal(database.state.promotions[0].discount_mode,mode);
+    assert.equal(database.state.products[0].discount_active,true); assert.equal(database.state.products[0].discount_price,70);
+    const publicResult=JSON.parse((await publicApi(request('GET'))).body);
+    assert.equal(publicResult.promotions[0].discount_mode,mode);
+  }
+});
+test('a price changed while the conflict dialog is open requires a new confirmation', async () => {
+  const data=seed(); Object.assign(data.products[0],{discount_active:true,discount_price:70}); database=createDatabase(data);
+  const old=JSON.parse((await promotionApi(request('POST',active()))).body);
+  database.state.products[0].discount_price=65;
+  const result=await promotionApi(request('POST',{...active(),discount_mode:'stack',discount_conflict_token:old.conflictToken}));
+  assert.equal(result.statusCode,409); const fresh=JSON.parse(result.body);
+  assert.notEqual(fresh.conflictToken,old.conflictToken); assert.equal(fresh.conflicts[0].discount_price,65); assert.equal(database.state.promotions.length,0);
+  assert.equal((await promotionApi(request('POST',{...active(),discount_mode:'stack',discount_conflict_token:fresh.conflictToken}))).statusCode,201);
+});
+test('resuming a paused promotion also checks conflicts, while pausing needs no discount decision', async () => {
+  const data=seed([active({enabled:false})]); Object.assign(data.products[0],{discount_active:true,discount_price:70}); database=createDatabase(data);
+  const body={id:promoId,action:'toggle',enabled:true};
+  const first=await promotionApi(request('PATCH',body)); assert.equal(first.statusCode,409);
+  assert.equal(database.state.promotions[0].enabled,false);
+  const conflict=JSON.parse(first.body);
+  const resumed=await promotionApi(request('PATCH',{...body,discount_mode:'replace',discount_conflict_token:conflict.conflictToken}));
+  assert.equal(resumed.statusCode,200,resumed.body); assert.equal(database.state.promotions[0].discount_mode,'replace');
+  assert.equal((await promotionApi(request('PATCH',{...body,enabled:false}))).statusCode,200);
+});
+test('missing policy column gives migration instructions and never claims to save the decision', async () => {
+  database=createDatabase(seed(),{fail:(query)=>query.table==='promotions'&&query.action==='insert'&&Object.hasOwn(query.payload[0],'discount_mode')?{code:'PGRST204',message:"Could not find the 'discount_mode' column of 'promotions' in the schema cache"}:null});
+  const result=await promotionApi(request('POST',active()));
+  assert.equal(result.statusCode,503,result.body); assert.match(JSON.parse(result.body).error,/promotion_discount_policy.sql/); assert.equal(database.state.promotions.length,0);
+});

@@ -8,19 +8,31 @@ export function promotionState(promotion, now = Date.now()) {
   if (now < start) return 'scheduled';
   return now >= end ? 'expired' : 'active';
 }
+export const PROMOTION_DISCOUNT_MODES = ['best_price', 'replace', 'stack'];
+export function individualDiscountPrice(product) {
+  const price = Number(product.price), discount = product.discountPrice ?? product.discount_price;
+  const active = product.discountActive ?? product.discount_active;
+  return [true, 'true', 1].includes(active) && discount != null && Number(discount) > 0 && Number(discount) < price ? Number(discount) : null;
+}
+export function percentagePromotionPrice(product, percentage, mode = 'best_price') {
+  const base = mode === 'stack' ? individualDiscountPrice(product) ?? Number(product.price) : Number(product.price);
+  return roundMoney(base * (1 - Number(percentage) / 100));
+}
 export function productPromotion(product, promotions, now = Date.now()) {
   const price = Number(product.price);
-  const existing = product.discountPrice ?? product.discount_price;
-  const active = product.discountActive ?? product.discount_active;
-  let best = active && existing != null && Number(existing) > 0 && Number(existing) < price ? Number(existing) : price;
-  let winner = null;
   if (!Number.isFinite(price) || price <= 0) return { price: null, promotion: null };
-  for (const promo of promotions) {
-    if (promo.kind !== 'percentage' || promotionState(promo, now) !== 'active' || !promo.product_ids?.includes(product.supabaseProductId || product.id)) continue;
-    const discounted = roundMoney(price * (1 - Number(promo.percentage) / 100));
+  const applicable = promotions.filter((promo) => promo.kind === 'percentage' && promotionState(promo, now) === 'active' && promo.product_ids?.includes(product.supabaseProductId || product.id));
+  // An explicit replacement must take precedence over the permanent price,
+  // even when the admin intentionally chooses a smaller promotional discount.
+  // The product itself is never modified, so its previous price returns on expiry.
+  const hasExplicitChoice = applicable.some((promo) => ['replace', 'stack'].includes(promo.discount_mode));
+  let best = hasExplicitChoice ? Infinity : individualDiscountPrice(product) ?? price;
+  let winner = null;
+  for (const promo of applicable) {
+    const discounted = percentagePromotionPrice(product, promo.percentage, promo.discount_mode);
     if (discounted >= 0 && discounted < best) { best = discounted; winner = promo; }
   }
-  return { price: best, promotion: winner };
+  return { price: Number.isFinite(best) ? best : individualDiscountPrice(product) ?? price, promotion: winner };
 }
 
 export function comboProduct(promo, products) {
