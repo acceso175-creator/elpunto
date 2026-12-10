@@ -6,6 +6,7 @@ import { businessDefaults, initialMenu } from './menuData.js';
 import { isSupabaseConfigured, listProductImages, supabase } from './lib/supabaseClient.js';
 import { getMenuData, normalizeMenuData } from './services/menuService.js';
 import './styles.css';
+import './storefront.css';
 import { salesDateRange } from './lib/salesDates.js';
 import PortalOrdersInbox from './admin/PortalOrdersInbox.jsx';
 import PromotionsPanel from './admin/PromotionsPanel.jsx';
@@ -13,6 +14,7 @@ import DiscountSettings from './admin/DiscountSettings.jsx';
 import { promotionalMenu, roundMoney } from './lib/promotions.js';
 import { loadInitialMenu, loadPublicPromotions } from './lib/menuLoading.js';
 import MenuLoadingScreen from './MenuLoadingScreen.jsx';
+import StorefrontNavigation from './StorefrontNavigation.jsx';
 import AdminNavigation from './admin/AdminNavigation.jsx';
 import { normalizeProductImages } from './lib/productImages.js';
 
@@ -587,6 +589,7 @@ function App() {
   const isPaymentSuccessPath = currentPath === '/payment-success';
   const isPaymentCancelPath = currentPath === '/payment-cancel';
   const [activeSection, setActiveSection] = useState(isAdminPath ? 'admin' : sectionFromLocation);
+  const [selectedCategory, setSelectedCategory] = useState(null);
   const [productImages, setProductImages] = useState({});
   const [productImagesError, setProductImagesError] = useState('');
   const [dataSource, setDataSource] = useState(isSupabaseConfigured ? 'loading' : 'local');
@@ -618,7 +621,19 @@ function App() {
     document.addEventListener('visibilitychange', visibleRefresh);
     return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', visibleRefresh); };
   }, []);
-  const sellingMenu = useMemo(() => promotionalMenu(menu.map((category) => ({ ...category, items: category.items.map((item) => ({ ...item, images: productImages[productImageKey(item)] ?? item.images })) })), promotions, promotionNow), [menu, productImages, promotions, promotionNow]);
+  const sellingMenu = useMemo(() => {
+    const menuWithImages = menu.map((category) => ({
+      ...category,
+      items: category.items.map((item) => ({ ...item, images: productImages[productImageKey(item)] ?? item.images }))
+    }));
+    return promotionalMenu(menuWithImages, promotions, promotionNow, { includePercentageProducts: !isAdminPath });
+  }, [menu, productImages, promotions, promotionNow, isAdminPath]);
+  const visibleCategories = sellingMenu.filter((category) => category.items.length > 0);
+  const activeCategory = visibleCategories.some((category) => category.id === selectedCategory) ? selectedCategory : null;
+
+  useEffect(() => {
+    if (selectedCategory !== activeCategory) setSelectedCategory(activeCategory);
+  }, [selectedCategory, activeCategory]);
 
   useEffect(() => {
     ensureSessionMetric();
@@ -726,13 +741,22 @@ function App() {
       pedido: 'pedido',
       cuenta: 'club-el-punto'
     };
-    const nextSection = section;
-    const nextUrl = section === 'ubicacion' ? '/#ubicacion' : publicUrlForSection(nextSection);
-    window.history.pushState({}, '', nextUrl);
-    setActiveSection(nextSection);
+    const nextUrl = section === 'ubicacion' ? '/#ubicacion' : publicUrlForSection(section);
+    if (nextUrl !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      window.history.pushState({}, '', nextUrl);
+    }
+    setActiveSection(section);
     window.setTimeout(() => {
-      document.getElementById(sectionIds[section] || section)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const target = document.getElementById(sectionIds[section]);
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+      if (section === 'menu') target?.querySelector('h1')?.focus({ preventScroll: true });
     }, 50);
+  }
+
+  function selectMenuCategory(categoryId) {
+    setSelectedCategory(categoryId);
+    navigateTo('menu');
   }
 
   if (isPaymentSuccessPath || isPaymentCancelPath) {
@@ -753,69 +777,46 @@ function App() {
   if (menuLoadStatus !== 'ready') return <MenuLoadingScreen error={menuLoadStatus === 'error' ? menuLoadError : ''} onRetry={() => { setMenuLoadStatus('loading'); setMenuLoadAttempt((attempt) => attempt + 1); }} onWhatsApp={() => openBusinessWhatsApp(business)} />;
 
   return (
-    <main>
-      <Header navigateTo={navigateTo} />
+    <div className="storefront">
+      <StorefrontNavigation
+        categories={visibleCategories}
+        activeCategory={activeCategory}
+        activeSection={activeSection}
+        onCategorySelect={selectMenuCategory}
+        navigateTo={navigateTo}
+        cartCount={cartCount}
+        cartTotalLabel={formatMoney(cartTotal)}
+      />
 
-      {activeSection === 'menu' && (
-        <MenuSection menu={sellingMenu} addToCart={addToCart} productImages={productImages} />
-      )}
+      <main className="storefront-main">
+        {activeSection === 'menu' && (
+          <MenuSection categories={visibleCategories} activeCategory={activeCategory} addToCart={addToCart} />
+        )}
 
-      {activeSection === 'ubicacion' && <LocationSection business={business} />}
+        {activeSection === 'ubicacion' && <LocationSection business={business} />}
 
-      {activeSection === 'pedido' && (
-        <OrderSection
-          cart={cart}
-          cartTotal={cartTotal}
-          removeFromCart={removeFromCart}
-          clearCart={clearCart}
-          business={business}
-          profile={profile}
-          setProfile={setProfile}
-        />
-      )}
+        {activeSection === 'pedido' && (
+          <OrderSection
+            cart={cart}
+            cartTotal={cartTotal}
+            removeFromCart={removeFromCart}
+            clearCart={clearCart}
+            business={business}
+            profile={profile}
+            setProfile={setProfile}
+          />
+        )}
 
-      {activeSection === 'cuenta' && (
-        <AccountSection profile={profile} setProfile={setProfile} />
-      )}
-
+        {activeSection === 'cuenta' && (
+          <AccountSection profile={profile} setProfile={setProfile} />
+        )}
+      </main>
 
       <Footer business={business} />
-      <FloatingCart cartCount={cartCount} cartTotal={cartTotal} navigateTo={navigateTo} />
-    </main>
+    </div>
   );
 }
 
-
-function Header({ navigateTo }) {
-  const [logoError, setLogoError] = useState(false);
-  const links = [
-    ['ubicacion', 'Ubicación'],
-    ['menu', 'Menú'],
-    ['pedido', 'Pedido'],
-    ['cuenta', 'Club El Punto']
-  ];
-
-  function handleHeaderNav(target) {
-    navigateTo(target);
-  }
-
-
-  return (
-    <header className="site-header">
-      <button className="brand-mini" onClick={() => navigateTo('menu')} aria-label="Ir al menú principal">
-        <span className="brand-logo">
-          {!logoError ? <img src="/images/logo-el-punto.png" alt="Logo El Punto" onError={() => setLogoError(true)} /> : <span className="brand-logo__fallback">El Punto</span>}
-        </span>
-      </button>
-      <nav className="site-nav">
-        {links.map(([id, label]) => (
-          <button key={id} className="site-nav__link" onClick={() => handleHeaderNav(id)}>{label}</button>
-        ))}
-      </nav>
-      <button className="site-header__cta" onClick={() => handleHeaderNav('menu')}>Hacer pedido</button>
-    </header>
-  );
-}
 
 function LocationSection({ business }) {
   return (
@@ -846,49 +847,31 @@ function LocationSection({ business }) {
   );
 }
 
-function MenuSection({ menu, addToCart, productImages }) {
-  const [activeCategory, setActiveCategory] = useState('todo');
-  const visibleCategories = menu.filter((category) => (category.items || []).length > 0);
-  const filteredCategories = activeCategory === 'todo'
-    ? visibleCategories
-    : visibleCategories.filter((category) => category.id === activeCategory);
-  const filters = [{ id: 'todo', name: 'Todo' }, ...visibleCategories.map((category) => ({ id: category.id, name: category.name }))];
+function MenuSection({ categories, activeCategory, addToCart }) {
+  const filteredCategories = activeCategory === null
+    ? categories
+    : categories.filter((category) => category.id === activeCategory);
 
   return (
-    <section id="menu" className="section scroll-target">
-      <div className="section__heading">
-        <p className="eyebrow">Menú</p>
-        <h2>Arma tu pedido</h2>
-        <p>Elige tus productos, ajusta ingredientes y manda tu pedido directo por WhatsApp.</p>
-      </div>
-
-      <div className="category-filter" aria-label="Filtros de categorías">
-        {filters.map((filter) => (
-          <button
-            key={filter.id}
-            type="button"
-            className={activeCategory === filter.id ? 'category-filter__chip active' : 'category-filter__chip'}
-            onClick={() => setActiveCategory(filter.id)}
-          >
-            {filter.name}
-          </button>
-        ))}
+    <section id="menu" className="section storefront-menu scroll-target" aria-labelledby="storefront-menu-title">
+      <div className="storefront-menu__heading">
+        <h1 id="storefront-menu-title" tabIndex={-1}>Arma tu pedido</h1>
+        <p>Elige tus platillos y personalízalos a tu gusto.</p>
       </div>
 
       {filteredCategories.length === 0 ? (
-        <p className="empty">Todavía no hay productos en esta categoría.</p>
+        <p className="empty">Todavía no hay productos en el menú.</p>
       ) : filteredCategories.map((category) => (
-        <div key={category.id} className="category">
+        <section key={category.id} className="category">
           <div className="category__title">
-            <h3>{category.name}</h3>
-            <p>{category.description}</p>
+            <h2>{category.name}</h2>
           </div>
           <div className="grid">
             {category.items.map((item) => (
-              <ProductCard key={item.id} item={item} categoryId={category.id} addToCart={addToCart} images={productImages[productImageKey(item)] || item.images || []} />
+              <ProductCard key={item.id} item={item} categoryId={item.categorySlug || category.id} addToCart={addToCart} images={item.images || []} />
             ))}
           </div>
-        </div>
+        </section>
       ))}
     </section>
   );
@@ -1045,6 +1028,8 @@ function ProductCard({ item, categoryId, addToCart, images }) {
                 src={displayImageUrls[imageIndex]}
                 alt={item.name}
                 className="product-media__image"
+                loading={imageIndex === 0 ? 'lazy' : 'eager'}
+                decoding="async"
                 onError={() => { const failed = displayImageUrls[imageIndex]; if (failed) setFailedImages((current) => [...new Set([...current, failed])]); }}
               />
             </button>
@@ -1062,10 +1047,10 @@ function ProductCard({ item, categoryId, addToCart, images }) {
       </div>
       <div className="product__top">
         <div>
-          <h4>{item.name}</h4>
+          <h3>{item.name}</h3>
           <p>{item.description}</p>
         </div>
-        {item.badge && <span className="badge">{item.badge}</span>}
+        {item.badge && <span className="badge">{isCombo ? 'Combo' : item.badge}</span>}
       </div>
       {basePrice ? (
         <div className={showDiscount ? 'price-stack' : 'price'}>
@@ -1073,7 +1058,7 @@ function ProductCard({ item, categoryId, addToCart, images }) {
             <>
               <span className="price-old">{formatMoney(basePrice)}</span>
               <strong className="price-discount">{formatMoney(discountPrice)}</strong>
-              <span className="badge promo-badge">Promo</span>
+              {!item.promotionId && <span className="badge promo-badge">Promo</span>}
             </>
           ) : (
             <strong>{formatMoney(basePrice)}</strong>
@@ -1105,21 +1090,26 @@ function ProductCard({ item, categoryId, addToCart, images }) {
       </div>}
       {optionGroups.length === 0 && optionList.length > 0 && <div className="modifiers">{optionList.map((option) => <label key={option.name}>{option.name}<select value={selectedOptions[option.name] || ''} onChange={(event) => setSelectedOptions((current) => ({ ...current, [option.name]: event.target.value }))}>{(option.values || []).map((value) => <option key={value} value={value}>{value}</option>)}</select></label>)}</div>}
 
-      {removableIngredients.length > 0 && <div className="ingredients">
-        <p>Quitar ingredientes:</p>
-        <div>
+      {removableIngredients.length > 0 && <details className="product-ingredients">
+        <summary>
+          Quitar ingredientes
+          {removed.length > 0 && <span className="product-ingredients__count">{removed.length} {removed.length === 1 ? 'quitado' : 'quitados'}</span>}
+        </summary>
+        <div className="product-ingredients__choices" role="group" aria-label="Ingredientes que puedes quitar">
           {removableIngredients.map((ingredient) => (
             <button
               type="button"
               key={ingredient}
-              className={removed.includes(ingredient) ? 'chip chip--off' : 'chip'}
+              className="product-ingredients__choice"
+              aria-label={`Quitar ${ingredient}`}
+              aria-pressed={removed.includes(ingredient)}
               onClick={() => toggleIngredient(ingredient)}
             >
-              {removed.includes(ingredient) ? `Sin ${ingredient}` : ingredient}
+              {ingredient}
             </button>
           ))}
         </div>
-      </div>}
+      </details>}
 
       <div className="product__actions">
         <label className="qty">
@@ -3215,16 +3205,6 @@ function Metric({ label, value }) {
   );
 }
 
-
-function FloatingCart({ cartCount, cartTotal, navigateTo }) {
-  return (
-    <button className="floating-cart" onClick={() => navigateTo('pedido')} aria-label="Abrir pedido">
-      <span>🛒</span>
-      <strong>{cartCount || 0}</strong>
-      <small>{cartTotal ? formatMoney(cartTotal) : 'Sin total'}</small>
-    </button>
-  );
-}
 
 function SocialLinks({ business, className = '' }) {
   const links = businessSocialLinks(business);

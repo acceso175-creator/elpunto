@@ -47,6 +47,44 @@ test('best price wins over another promotion and the permanent discount without 
   assert.equal(productPromotion({ ...product, discountPrice: 70 }, promos).price, 70);
   assert.equal(productPromotion({ ...product, price: null }, promos).price, null);
 });
+test('the storefront lists active campaign products once and keeps their prices in both categories', () => {
+  const now = Date.parse('2026-12-09T17:00:00Z');
+  const end = '2026-12-09T19:00:00Z';
+  const products = [
+    { id: productId, price: 100, available: true },
+    { id: drinkId, price: 50, discountActive: true, discountPrice: 30, available: true },
+    { id: 'sold-out', price: 70, available: false },
+    { id: 'unrelated', price: 65, available: true }
+  ];
+  const menu = [{ id: 'birria', items: products }];
+  const campaigns = [
+    active({ name: 'Miércoles de birria', ends_at: end, product_ids: products.slice(0, 3).map(({ id }) => id) }),
+    active({ id: 'overlap', ends_at: end, percentage: 10 }),
+    active({ id: 'paused', enabled: false, product_ids: ['unrelated'] }),
+    active({ id: 'scheduled', starts_at: '2026-12-09T20:00:00Z', product_ids: ['unrelated'] })
+  ];
+  const options = { includePercentageProducts: true };
+  const [featured, original] = promotionalMenu(menu, campaigns, now, options);
+  assert.equal(featured.id, 'promociones');
+  assert.deepEqual(featured.items.map(({ id }) => id), [productId, drinkId]);
+  assert.equal(featured.items[0], original.items[0]);
+  assert.equal(featured.items[0].discountPrice, 80);
+  assert.equal(featured.items[1], original.items[1]);
+  assert.equal(featured.items[1].discountPrice, 30);
+  assert.equal(featured.items[1].promotionId, undefined);
+  assert.deepEqual(promotionalMenu(menu, campaigns, Date.parse(end), options).map(({ id }) => id), ['birria']);
+  assert.deepEqual(promotionalMenu(menu, campaigns, now).map(({ id }) => id), ['birria']);
+});
+test('combos and campaign products share the storefront promotions category with existing items', () => {
+  const menu = [
+    { id: 'birria', items: [{ id: productId, price: 100 }] },
+    { id: 'promociones', items: [{ id: drinkId, price: 50 }] }
+  ];
+  const campaigns = [active({ product_ids: [productId, drinkId] }), { ...combo(), id: 'combo' }];
+  const result = promotionalMenu(menu, campaigns, Date.parse('2026-12-09T17:00:00Z'), { includePercentageProducts: true });
+  assert.deepEqual(result.map(({ id }) => id), ['promociones', 'birria']);
+  assert.deepEqual(result[0].items.map(({ id }) => id), ['promo:combo', productId, drinkId]);
+});
 test('server recalculates promotional base and option surcharges; forged prices are ignored', async () => {
   database = createDatabase(seed([active()]));
   const result = await pricePortalCart(database, basicCart());

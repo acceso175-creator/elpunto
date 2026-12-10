@@ -66,7 +66,7 @@ export function comboProduct(promo, products) {
   };
 }
 
-export function promotionalMenu(menu, promotions, now = Date.now()) {
+export function promotionalMenu(menu, promotions, now = Date.now(), { includePercentageProducts = false } = {}) {
   const active = promotions.filter((promo) => promotionState(promo, now) === 'active');
   const products = menu.flatMap((category) => category.items);
   const combos = active.filter((promo) => promo.kind === 'combo').map((promo) => comboProduct(promo, products)).filter(Boolean);
@@ -74,7 +74,29 @@ export function promotionalMenu(menu, promotions, now = Date.now()) {
     const { price, promotion } = productPromotion(item, active, now);
     return promotion ? { ...item, discountPrice: price, discount_price: price, discountActive: true, discount_active: true, promotionId: promotion.id, badge: promotion.name } : item;
   }) }));
-  return combos.length ? [{ id: 'promociones', name: 'Promociones', description: 'Combos disponibles por tiempo limitado.', items: combos }, ...regular] : regular;
+  const featured = new Map(combos.map((item) => [item.id, item]));
+  const existing = includePercentageProducts ? regular.find((category) => category.id === 'promociones') : undefined;
+
+  if (includePercentageProducts) {
+    const campaignProductIds = new Set(active
+      .filter((promo) => promo.kind === 'percentage')
+      .flatMap((promo) => promo.product_ids || []));
+    for (const item of regular.flatMap((category) => category.items)) {
+      if (item.available !== false && campaignProductIds.has(item.supabaseProductId || item.id)) {
+        featured.set(item.id, item);
+      }
+    }
+  }
+
+  if (!featured.size) return regular;
+  for (const item of existing?.items || []) featured.set(item.id, item);
+  return [{
+    id: 'promociones',
+    name: 'Promociones',
+    description: includePercentageProducts ? 'Combos y ofertas vigentes.' : 'Combos disponibles por tiempo limitado.',
+    ...existing,
+    items: [...featured.values()]
+  }, ...regular.filter((category) => category !== existing)];
 }
 
 export function chihuahuaDateTimeInput(value = new Date()) {
