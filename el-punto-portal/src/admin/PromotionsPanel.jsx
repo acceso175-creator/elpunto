@@ -5,7 +5,7 @@ import ComboImageEditor from './ComboImageEditor.jsx';
 import { savePromotionImages } from '../lib/promotionImageUpload.js';
 
 const statusLabels = { active: 'Activa', scheduled: 'Programada', expired: 'Finalizada', paused: 'Pausada', invalid: 'Revisar fechas' };
-const emptyForm = () => ({ name: '', kind: 'percentage', enabled: true, start: chihuahuaDateTimeInput(), end: chihuahuaDateTimeInput(Date.now() + 86400000), percentage: '10', product_ids: [], combo_items: [], combo_price: '' });
+const emptyForm = () => ({ name: '', kind: 'percentage', enabled: true, show_countdown: false, start: chihuahuaDateTimeInput(), end: chihuahuaDateTimeInput(Date.now() + 86400000), percentage: '10', product_ids: [], combo_items: [], combo_price: '' });
 const displayDate = (value) => new Date(value).toLocaleString('es-MX', { timeZone: 'America/Chihuahua', dateStyle: 'medium', timeStyle: 'short' });
 
 export default function PromotionsPanel({ menu, productImages = {}, request, formatMoney, onChanged }) {
@@ -44,7 +44,7 @@ export default function PromotionsPanel({ menu, productImages = {}, request, for
       }
       setPendingConflict(null); await load(); if (closeForm) setForm(null);
       if (closeForm) { setImageFiles([]); setRemovedImageSlots([]); }
-      setMessage('Promoción guardada. Se activa y termina en las fechas indicadas.');
+      setMessage(body.action === 'countdown' ? 'Preferencia del contador guardada.' : 'Promoción guardada. Se activa y termina en las fechas indicadas.');
       try { await onChanged?.(); } catch { setMessage('Promoción guardada. Recarga el menú para ver el cambio.'); }
     } catch (error) {
       if (error.code === 'PROMOTION_DISCOUNT_CONFLICT') {
@@ -77,6 +77,10 @@ export default function PromotionsPanel({ menu, productImages = {}, request, for
       })}</div>{!products.length && <p>Agrega productos con precio para crear una promoción.</p>}</fieldset>
       {form.kind === 'combo' && <ComboImageEditor form={form} products={products} files={imageFiles} removedSlots={removedImageSlots} onFiles={setImageFiles} onRemovedSlots={setRemovedImageSlots} busy={busy} />}
       <label className="checkbox-line"><input type="checkbox" checked={form.enabled} onChange={(event) => patch({ enabled: event.target.checked })} />Habilitada en las fechas indicadas</label>
+      {!form.id && <label className="checkbox-line">
+        <input type="checkbox" checked={form.show_countdown} onChange={(event) => patch({ show_countdown: event.target.checked })} />
+        Mostrar contador en el menú
+      </label>}
       <p className="small-note">Si un producto ya está rebajado, antes de activar la promoción podrás elegir si reemplazar temporalmente su descuento o aplicar la promo sobre el precio rebajado. Los combos conservan su precio fijo.</p>
       <div className="admin-actions"><button type="submit" disabled={busy || !selectedIds.length}>{busy ? 'Guardando…' : 'Guardar promoción'}</button><button type="button" className="button--ghost" disabled={busy} onClick={() => setForm(null)}>Cancelar</button></div>
       </fieldset>
@@ -84,6 +88,28 @@ export default function PromotionsPanel({ menu, productImages = {}, request, for
     {message && !pendingConflict && <p role="status">{message}</p>}
     {pendingConflict && <PromotionDiscountDialog {...pendingConflict} busy={busy} error={message} formatMoney={formatMoney} onCancel={() => { setPendingConflict(null); setMessage('Activación cancelada. No se aplicaron cambios.'); }} onApply={(mode) => persist(pendingConflict.method, { ...pendingConflict.body, discount_mode: mode, discount_conflict_token: pendingConflict.conflictToken }, pendingConflict.closeForm)} />}
     {!promotions.length && !form && <p className="empty-state">Crea una promoción para ofrecer descuentos o combinar productos durante un periodo.</p>}
-    <div className="promotions-list">{promotions.map((promo) => <article className="promotion-row" key={promo.id}><div><div className="promotion-row-heading"><h3>{promo.name}</h3><span className={`promotion-state promotion-state--${promotionState(promo, now)}`}>{statusLabels[promotionState(promo, now)]}</span></div><p>{promo.kind === 'percentage' ? `${promo.percentage}% en ${promo.product_ids.length} producto(s)` : `${formatMoney(promo.combo_price)} · ${promo.combo_items.map((part) => `${part.quantity}× ${products.find((product) => (product.supabaseProductId || product.id) === part.product_id)?.name || 'Producto eliminado'}`).join(' + ')}`}</p><small>{displayDate(promo.starts_at)} — {displayDate(promo.ends_at)} · Chihuahua</small></div><div className="admin-actions"><button type="button" className="button--ghost" disabled={busy} onClick={() => edit(promo)}>Editar</button><button type="button" className="button--ghost" disabled={busy} onClick={() => toggle(promo)}>{promo.enabled ? 'Pausar' : 'Habilitar'}</button></div></article>)}</div>
+    <div className="promotions-list">
+      {promotions.map((promo) => {
+        const state = promotionState(promo, now);
+        return <article className="promotion-row" key={promo.id}>
+          <div>
+            <div className="promotion-row-heading"><h3>{promo.name}</h3><span className={`promotion-state promotion-state--${state}`}>{statusLabels[state]}</span></div>
+            <p>{promo.kind === 'percentage' ? `${promo.percentage}% en ${promo.product_ids.length} producto(s)` : `${formatMoney(promo.combo_price)} · ${promo.combo_items.map((part) => `${part.quantity}× ${products.find((product) => (product.supabaseProductId || product.id) === part.product_id)?.name || 'Producto eliminado'}`).join(' + ')}`}</p>
+            <small>{displayDate(promo.starts_at)} — {displayDate(promo.ends_at)} · Chihuahua</small>
+            <label className="checkbox-line promotion-row__countdown">
+              <input
+                type="checkbox"
+                checked={promo.show_countdown === true}
+                disabled={busy}
+                aria-label={`Mostrar contador en el menú para ${promo.name}`}
+                onChange={(event) => persist('PATCH', { id: promo.id, action: 'countdown', show_countdown: event.target.checked })}
+              />
+              Mostrar contador en el menú
+            </label>
+          </div>
+          <div className="admin-actions"><button type="button" className="button--ghost" disabled={busy} onClick={() => edit(promo)}>Editar</button><button type="button" className="button--ghost" disabled={busy} onClick={() => toggle(promo)}>{promo.enabled ? 'Pausar' : 'Habilitar'}</button></div>
+        </article>;
+      })}
+    </div>
   </div>;
 }

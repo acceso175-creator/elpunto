@@ -7,6 +7,15 @@ export async function handler(event) {
   try {
     const supabase = getSupabaseAdmin();
     const promotions = await withPromotionImages(supabase, await loadPromotions(supabase));
-    return { ...json(200, { promotions: promotions.map(({ id, name, kind, enabled, starts_at, ends_at, percentage, product_ids, combo_items, combo_price, discount_mode = 'best_price', images = [] }) => ({ id, name, kind, enabled, starts_at, ends_at, percentage, product_ids, combo_items, combo_price, discount_mode, images: images.map(({ image_url }) => ({ image_url })) })) }), headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } };
+    return {
+      ...json(200, {
+        promotions: promotions.map(({ id, name, kind, enabled, starts_at, ends_at, percentage, product_ids, combo_items, combo_price, discount_mode = 'best_price', show_countdown, images = [] }) => ({
+          id, name, kind, enabled, starts_at, ends_at, percentage, product_ids, combo_items, combo_price, discount_mode,
+          show_countdown: show_countdown === true,
+          images: images.map(({ image_url }) => ({ image_url }))
+        }))
+      }),
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+    };
   } catch { return json(503, { error: 'No se pudieron consultar las promociones.' }); }
 }

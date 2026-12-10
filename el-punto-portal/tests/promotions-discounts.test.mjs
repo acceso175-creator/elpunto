@@ -3,7 +3,7 @@ import { mock, test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { createDatabase } from './helpers/database.mjs';
-import { chihuahuaDateTimeISO, chihuahuaDateTimeInput, comboProduct, productPromotion, promotionState, promotionalMenu } from '../src/lib/promotions.js';
+import { chihuahuaDateTimeISO, chihuahuaDateTimeInput, comboProduct, formatPromotionTimeRemaining, productPromotion, promotionState, promotionalMenu } from '../src/lib/promotions.js';
 import { discountPolicy, validateManualDiscount } from '../netlify/functions/_shared/promotions.js';
 import { pricePortalCart } from '../netlify/functions/_shared/portalCart.js';
 
@@ -34,6 +34,34 @@ test('schedule is inclusive at start and exclusive at end; pause always wins', (
   assert.equal(promotionState(promo, Date.parse(promo.starts_at)), 'active');
   assert.equal(promotionState(promo, Date.parse(promo.ends_at)), 'expired');
   assert.equal(promotionState({ ...promo, enabled: false }, Date.parse(promo.starts_at)), 'paused');
+});
+test('countdown formats long promotions and stays above zero until expiration', () => {
+  const endsAt = '2026-12-09T19:00:00Z';
+  const end = Date.parse(endsAt);
+  assert.equal(formatPromotionTimeRemaining(endsAt, end - 90061000), '1 d 01:01:01');
+  assert.equal(formatPromotionTimeRemaining(endsAt, end - 121000), '00:02:01');
+  assert.equal(formatPromotionTimeRemaining(endsAt, end - 1), '00:00:01');
+  assert.equal(formatPromotionTimeRemaining(endsAt, end), null);
+  assert.equal(formatPromotionTimeRemaining('invalid', end), null);
+});
+test('only visible discounts and combos that opt in carry a countdown', () => {
+  const products = [{ id: productId, price: 100 }, { id: drinkId, price: 50 }];
+  const menu = [{ id: 'birria', items: products }];
+  const now = Date.parse('2026-12-09T17:00:00Z');
+  const endsAt = '2026-12-09T19:00:00Z';
+  const campaign = active({ show_countdown: true, ends_at: endsAt });
+  const packageOffer = { ...combo(), id: 'combo', show_countdown: true, ends_at: endsAt };
+  const options = { includePercentageProducts: true };
+  const [featured, original] = promotionalMenu(menu, [campaign, packageOffer], now, options);
+  assert.equal(featured.items[0].promotionCountdownEndsAt, endsAt);
+  assert.equal(featured.items[1].promotionCountdownEndsAt, endsAt);
+  assert.equal(original.items[0].promotionCountdownEndsAt, endsAt);
+  assert.equal(original.items[1].promotionCountdownEndsAt, undefined);
+  const stronger = active({ id: 'stronger', percentage: 30, show_countdown: false });
+  const [overlap] = promotionalMenu(menu, [campaign, stronger], now, options);
+  assert.equal(overlap.items[0].discountPrice, 70);
+  assert.equal(overlap.items[0].promotionCountdownEndsAt, undefined);
+  assert.deepEqual(promotionalMenu(menu, [campaign, packageOffer], Date.parse(endsAt), options), menu);
 });
 test('Chihuahua input converts consistently regardless of the server timezone', () => {
   assert.equal(chihuahuaDateTimeISO('2026-12-03T09:00'), '2026-12-03T15:00:00.000Z');
@@ -205,6 +233,40 @@ test('public endpoint exposes only active promotional fields without admin ident
   const result = await publicApi(request('GET'));
   assert.equal(result.statusCode, 200);
   const data = JSON.parse(result.body); assert.equal(data.promotions.length, 1); assert.equal(data.promotions[0].created_by, undefined); assert.equal(data.promotions[0].updated_by, undefined);
+});
+test('an admin can create a countdown and toggle it independently of discount conflicts', async () => {
+  database = createDatabase(seed());
+  const created = await promotionApi(request('POST', active({ discount_mode: 'stack', show_countdown: true })));
+  assert.equal(created.statusCode, 201, created.body);
+  const promo = JSON.parse(created.body).promotion;
+  assert.equal(promo.show_countdown, true);
+  Object.assign(database.state.products[0], { discount_active: true, discount_price: 75 });
+  const toggleCountdown = (value) => promotionApi(request('PATCH', { id: promo.id, action: 'countdown', show_countdown: value }));
+  assert.equal((await toggleCountdown('false')).statusCode, 400);
+  const disabled = await toggleCountdown(false);
+  assert.equal(disabled.statusCode, 200, disabled.body);
+  const updated = JSON.parse(disabled.body).promotion;
+  assert.equal(updated.show_countdown, false);
+  assert.equal(updated.discount_mode, 'stack');
+  assert.equal(updated.ends_at, promo.ends_at);
+  assert.equal(updated.enabled, true);
+  assert.equal(JSON.parse((await publicApi(request('GET'))).body).promotions[0].show_countdown, false);
+  assert.equal((await toggleCountdown(true)).statusCode, 200);
+  assert.equal(JSON.parse((await publicApi(request('GET'))).body).promotions[0].show_countdown, true);
+  assert.equal(JSON.parse((await promotionApi(request('GET'))).body).promotions[0].show_countdown, true);
+});
+test('legacy promotion tables expose countdowns as off and accept ordinary saves before migration', async () => {
+  database = createDatabase(seed([active()]), { fail: (query) => {
+    const values = Array.isArray(query.payload) ? query.payload[0] : query.payload;
+    return query.table === 'promotions' && values && Object.hasOwn(values, 'show_countdown')
+      ? { code: 'PGRST204', message: "Could not find the 'show_countdown' column" }
+      : null;
+  } });
+  const blocked = await promotionApi(request('PATCH', { id: promoId, action: 'countdown', show_countdown: true }));
+  assert.equal(blocked.statusCode, 503);
+  assert.match(JSON.parse(blocked.body).error, /promotion_countdown\.sql/);
+  assert.equal((await promotionApi(request('POST', active({ show_countdown: false })))).statusCode, 201);
+  assert.equal(JSON.parse((await publicApi(request('GET'))).body).promotions.every((promo) => promo.show_countdown === false), true);
 });
 test('a promotion can be paused even after a selected product was removed', async () => {
   const data = seed([combo()]); data.products = []; database = createDatabase(data);

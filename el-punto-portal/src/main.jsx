@@ -11,10 +11,11 @@ import { salesDateRange } from './lib/salesDates.js';
 import PortalOrdersInbox from './admin/PortalOrdersInbox.jsx';
 import PromotionsPanel from './admin/PromotionsPanel.jsx';
 import DiscountSettings from './admin/DiscountSettings.jsx';
-import { promotionalMenu, roundMoney } from './lib/promotions.js';
+import { promotionalMenu, promotionState, roundMoney } from './lib/promotions.js';
 import { loadInitialMenu, loadPublicPromotions } from './lib/menuLoading.js';
 import MenuLoadingScreen from './MenuLoadingScreen.jsx';
 import StorefrontNavigation from './StorefrontNavigation.jsx';
+import PromotionCountdown from './PromotionCountdown.jsx';
 import AdminNavigation from './admin/AdminNavigation.jsx';
 import { normalizeProductImages } from './lib/productImages.js';
 
@@ -621,6 +622,16 @@ function App() {
     document.addEventListener('visibilitychange', visibleRefresh);
     return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', visibleRefresh); };
   }, []);
+
+  useEffect(() => {
+    const activeEnds = promotions.filter((promo) => promotionState(promo, promotionNow) === 'active')
+      .map((promo) => Date.parse(promo.ends_at));
+    if (!activeEnds.length) return undefined;
+    const delay = Math.min(2147483647, Math.max(0, Math.min(...activeEnds) - Date.now()));
+    const timer = setTimeout(() => setPromotionNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [promotions, promotionNow]);
+
   const sellingMenu = useMemo(() => {
     const menuWithImages = menu.map((category) => ({
       ...category,
@@ -1046,11 +1057,8 @@ function ProductCard({ item, categoryId, addToCart, images }) {
         )}
       </div>
       <div className="product__top">
-        <div>
-          <h3>{item.name}</h3>
-          <p>{item.description}</p>
-        </div>
-        {item.badge && <span className="badge">{isCombo ? 'Combo' : item.badge}</span>}
+        <h3>{item.name}</h3>
+        <p>{item.description}</p>
       </div>
       {basePrice ? (
         <div className={showDiscount ? 'price-stack' : 'price'}>
@@ -1066,6 +1074,12 @@ function ProductCard({ item, categoryId, addToCart, images }) {
         </div>
       ) : (
         <strong className="price">{item.priceLabel || 'Precio por confirmar'}</strong>
+      )}
+      {(item.badge || item.promotionCountdownEndsAt) && (
+        <div className="product-promotion">
+          {item.badge && <span className="badge product-promotion__badge">{isCombo ? 'Combo' : item.badge}</span>}
+          {item.promotionCountdownEndsAt && <PromotionCountdown endsAt={item.promotionCountdownEndsAt} />}
+        </div>
       )}
 
       {optionGroups.length > 0 && <div className="product-options">
