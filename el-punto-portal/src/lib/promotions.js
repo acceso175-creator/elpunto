@@ -9,6 +9,17 @@ export function promotionState(promotion, now = Date.now()) {
   if (now < start) return 'scheduled';
   return now >= end ? 'expired' : 'active';
 }
+
+export function formatPromotionTimeRemaining(endsAt, now = Date.now()) {
+  const remaining = Date.parse(endsAt) - now;
+  if (!(remaining > 0)) return null;
+  const seconds = Math.ceil(remaining / 1000);
+  const days = Math.floor(seconds / 86400);
+  const clock = [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((part) => String(part).padStart(2, '0')).join(':');
+  return days ? `${days} d ${clock}` : clock;
+}
+
 export const PROMOTION_DISCOUNT_MODES = ['best_price', 'replace', 'stack'];
 export function individualDiscountPrice(product) {
   const price = Number(product.price), discount = product.discountPrice ?? product.discount_price;
@@ -58,6 +69,7 @@ export function comboProduct(promo, products) {
   if (!(Number(promo.combo_price) >= 0 && Number(promo.combo_price) < regular)) return null;
   return {
     id: `promo:${promo.id}`, promotionId: promo.id, name: promo.name,
+    promotionCountdownEndsAt: promo.show_countdown === true ? promo.ends_at : undefined,
     description: parts.map(({ product, quantity }) => `${quantity}× ${product.name}`).join(' + '),
     price: regular, discountPrice: Number(promo.combo_price), discountActive: true,
     available: true, badge: 'Combo por tiempo limitado', optionGroups: groups, optionGroupsLoaded: true,
@@ -66,15 +78,47 @@ export function comboProduct(promo, products) {
   };
 }
 
-export function promotionalMenu(menu, promotions, now = Date.now()) {
+export function promotionalMenu(menu, promotions, now = Date.now(), { includePercentageProducts = false } = {}) {
   const active = promotions.filter((promo) => promotionState(promo, now) === 'active');
   const products = menu.flatMap((category) => category.items);
   const combos = active.filter((promo) => promo.kind === 'combo').map((promo) => comboProduct(promo, products)).filter(Boolean);
   const regular = menu.map((category) => ({ ...category, items: category.items.map((item) => {
     const { price, promotion } = productPromotion(item, active, now);
-    return promotion ? { ...item, discountPrice: price, discount_price: price, discountActive: true, discount_active: true, promotionId: promotion.id, badge: promotion.name } : item;
+    if (!promotion) return item;
+    return {
+      ...item,
+      discountPrice: price,
+      discount_price: price,
+      discountActive: true,
+      discount_active: true,
+      promotionId: promotion.id,
+      badge: promotion.name,
+      promotionCountdownEndsAt: promotion.show_countdown === true ? promotion.ends_at : undefined
+    };
   }) }));
-  return combos.length ? [{ id: 'promociones', name: 'Promociones', description: 'Combos disponibles por tiempo limitado.', items: combos }, ...regular] : regular;
+  const featured = new Map(combos.map((item) => [item.id, item]));
+  const existing = includePercentageProducts ? regular.find((category) => category.id === 'promociones') : undefined;
+
+  if (includePercentageProducts) {
+    const campaignProductIds = new Set(active
+      .filter((promo) => promo.kind === 'percentage')
+      .flatMap((promo) => promo.product_ids || []));
+    for (const item of regular.flatMap((category) => category.items)) {
+      if (item.available !== false && campaignProductIds.has(item.supabaseProductId || item.id)) {
+        featured.set(item.id, item);
+      }
+    }
+  }
+
+  if (!featured.size) return regular;
+  for (const item of existing?.items || []) featured.set(item.id, item);
+  return [{
+    id: 'promociones',
+    name: 'Promociones',
+    description: includePercentageProducts ? 'Combos y ofertas vigentes.' : 'Combos disponibles por tiempo limitado.',
+    ...existing,
+    items: [...featured.values()]
+  }, ...regular.filter((category) => category !== existing)];
 }
 
 export function chihuahuaDateTimeInput(value = new Date()) {
