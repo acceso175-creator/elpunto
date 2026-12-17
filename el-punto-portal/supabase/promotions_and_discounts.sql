@@ -29,7 +29,8 @@ create table if not exists public.promotions (
 create index if not exists promotions_schedule_idx on public.promotions (starts_at, ends_at) where enabled;
 alter table public.promotions
   add column if not exists discount_mode text not null default 'best_price'
-  check (discount_mode in ('best_price', 'replace', 'stack'));
+  check (discount_mode in ('best_price', 'replace', 'stack')),
+  add column if not exists show_countdown boolean not null default false;
 alter table public.admin_discount_settings enable row level security;
 alter table public.promotions enable row level security;
 -- Solo las funciones autenticadas escriben, usando service_role en servidor.

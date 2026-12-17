@@ -15,17 +15,23 @@ export async function handler(event) {
     if (!['POST', 'PATCH'].includes(event.httpMethod)) return json(405, { error: 'Método no permitido.' });
     const body = parseBody(event);
     if (event.httpMethod === 'PATCH' && !isUuid(body.id)) throw badRequest('Promoción inválida.');
-    if (event.httpMethod === 'PATCH' && body.action === 'toggle') {
-      if (typeof body.enabled !== 'boolean') throw badRequest('Estado de promoción inválido.');
-      const patch = { enabled: body.enabled, updated_by: admin.userId, updated_at: new Date().toISOString() };
-      if (body.enabled) {
-        const existing = await supabase.from('promotions').select('*').eq('id', body.id).maybeSingle();
-        if (existing.error) { if (missingTable(existing.error)) throw migrationError(); throw existing.error; }
-        if (!existing.data) throw badRequest('La promoción ya no existe.', 404);
-        if (existing.data.kind === 'percentage') {
-          const products = await supabase.from('products').select('id, name, price, discount_price, discount_active, updated_at').in('id', existing.data.product_ids);
-          if (products.error) throw products.error;
-          patch.discount_mode = resolveDiscountConflicts(products.data || [], { ...existing.data, enabled: true }, body);
+    if (event.httpMethod === 'PATCH' && ['toggle', 'countdown'].includes(body.action)) {
+      const patch = { updated_by: admin.userId, updated_at: new Date().toISOString() };
+      if (body.action === 'countdown') {
+        if (typeof body.show_countdown !== 'boolean') throw badRequest('Elige si quieres mostrar el contador.');
+        patch.show_countdown = body.show_countdown;
+      } else {
+        if (typeof body.enabled !== 'boolean') throw badRequest('Estado de promoción inválido.');
+        patch.enabled = body.enabled;
+        if (body.enabled) {
+          const existing = await supabase.from('promotions').select('*').eq('id', body.id).maybeSingle();
+          if (existing.error) { if (missingTable(existing.error)) throw migrationError(); throw existing.error; }
+          if (!existing.data) throw badRequest('La promoción ya no existe.', 404);
+          if (existing.data.kind === 'percentage') {
+            const products = await supabase.from('products').select('id, name, price, discount_price, discount_active, updated_at').in('id', existing.data.product_ids);
+            if (products.error) throw products.error;
+            patch.discount_mode = resolveDiscountConflicts(products.data || [], { ...existing.data, enabled: true }, body);
+          }
         }
       }
       const changed = await supabase.from('promotions').update(patch).eq('id', body.id).select().maybeSingle();
@@ -37,6 +43,10 @@ export async function handler(event) {
     const start = new Date(body.starts_at), end = new Date(body.ends_at);
     if (!name || name.length > 100 || !['percentage', 'combo'].includes(body.kind) || typeof body.enabled !== 'boolean' || !Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start || !body.starts_at || !body.ends_at) throw badRequest('Revisa nombre, tipo y fechas. El fin debe ser posterior al inicio.');
     const payload = { name, kind: body.kind, enabled: body.enabled, starts_at: start.toISOString(), ends_at: end.toISOString(), percentage: null, product_ids: [], combo_items: [], combo_price: null, updated_by: admin.userId, updated_at: new Date().toISOString() };
+    if (event.httpMethod === 'POST' && body.show_countdown !== undefined) {
+      if (typeof body.show_countdown !== 'boolean') throw badRequest('Elige si quieres mostrar el contador.');
+      if (body.show_countdown) payload.show_countdown = true;
+    }
     if (body.kind === 'percentage') {
       payload.percentage = Number(body.percentage);
       if (!Number.isInteger(payload.percentage) || payload.percentage < 1 || payload.percentage > 100 || !Array.isArray(body.product_ids) || !body.product_ids.length || body.product_ids.length > 300 || body.product_ids.some((id) => !isUuid(id))) throw badRequest('Elige productos y un descuento entero de 1 a 100%.');

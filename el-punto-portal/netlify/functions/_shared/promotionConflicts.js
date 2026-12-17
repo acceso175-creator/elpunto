@@ -17,6 +17,7 @@ export function resolveDiscountConflicts(products, promotion, body) {
 }
 
 export function promotionWriteError(error) {
+  if (['PGRST204', '42703'].includes(error?.code) && /show_countdown/.test(error.message || '')) return Object.assign(new Error('Falta activar el contador. Ejecuta supabase/promotion_countdown.sql en Supabase.'), { statusCode: 503 });
   if (['PGRST204', '42703'].includes(error?.code) && /discount_mode/.test(error.message || '')) return Object.assign(new Error('Falta activar la combinación de descuentos. Ejecuta supabase/promotion_discount_policy.sql en Supabase.'), { statusCode: 503 });
   return error;
 }
