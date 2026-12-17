@@ -36,7 +36,8 @@ textarea {
   font: inherit;
 }
 
-button {
+button,
+.button-link {
   border: 0;
   border-radius: 999px;
   padding: 0.85rem 1.2rem;
@@ -47,9 +48,23 @@ button {
   transition: transform 0.15s ease, background 0.15s ease, opacity 0.15s ease;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.button-link:hover {
   transform: translateY(-1px);
   background: var(--accent-dark);
+}
+
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  text-decoration: none;
+}
+
+.order-whatsapp-actions {
+  display: grid;
+  gap: 0.5rem;
 }
 
 button:disabled {

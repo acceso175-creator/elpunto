@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { BUSINESS_PHONE_DISPLAY, BUSINESS_PHONE_TEL, BUSINESS_WHATSAPP, BUSINESS_WHATSAPP_URL } from './businessConfig.js';
+import { BUSINESS_PHONE_DISPLAY, BUSINESS_PHONE_TEL, BUSINESS_WHATSAPP, BUSINESS_WHATSAPP_URL, orderWhatsAppLink } from './businessConfig.js';
 import { businessDefaults, initialMenu } from './menuData.js';
 import { isSupabaseConfigured, listProductImages, supabase } from './lib/supabaseClient.js';
 import { getMenuData, normalizeMenuData } from './services/menuService.js';
@@ -432,10 +432,6 @@ function normalizeBusinessWhatsapp(value) {
   return configured === BUSINESS_WHATSAPP ? configured : BUSINESS_WHATSAPP;
 }
 
-function businessWhatsappNumber(business) {
-  return normalizeBusinessWhatsapp(business?.whatsapp);
-}
-
 function normalizeBusiness(business) {
   return {
     ...businessDefaults,
@@ -736,7 +732,7 @@ function App() {
   }
 
   if (isPaymentSuccessPath || isPaymentCancelPath) {
-    return <PaymentResultPage type={isPaymentSuccessPath ? 'success' : 'cancel'} business={business} />;
+    return <PaymentResultPage type={isPaymentSuccessPath ? 'success' : 'cancel'} />;
   }
 
   if (isAdminPath) {
@@ -1348,6 +1344,33 @@ function ImageLightbox({ images, currentIndex, title, onClose, onChangeIndex }) 
   );
 }
 
+function OrderWhatsAppActions({ message }) {
+  const [copyStatus, setCopyStatus] = useState('');
+
+  async function copyOrder() {
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('manual');
+    }
+  }
+
+  return (
+    <div className="order-whatsapp-actions">
+      <a className="button-link full" {...orderWhatsAppLink(message, navigator)} rel="noopener noreferrer">Abrir WhatsApp</a>
+      <button type="button" className="button--link" onClick={copyOrder}>Copiar pedido</button>
+      {copyStatus === 'copied' && <p role="status" className="small-note">Pedido copiado. Pégalo en el chat de El Punto.</p>}
+      {copyStatus === 'manual' && (
+        <label>
+          Selecciona y copia este mensaje
+          <textarea readOnly rows={5} value={message} onFocus={(event) => event.currentTarget.select()} />
+        </label>
+      )}
+    </div>
+  );
+}
+
 function OrderSection({ cart, cartTotal, removeFromCart, clearCart, business, profile, setProfile }) {
   const [orderType, setOrderType] = useState('recoger');
   const [payment, setPayment] = useState('efectivo');
@@ -1359,7 +1382,7 @@ function OrderSection({ cart, cartTotal, removeFromCart, clearCart, business, pr
   const [checkoutError, setCheckoutError] = useState('');
   const [sendingOrder, setSendingOrder] = useState(false);
   const [orderNotice, setOrderNotice] = useState('');
-  const [whatsappUrl, setWhatsappUrl] = useState('');
+  const [whatsappDraft, setWhatsappDraft] = useState(null);
   const submission = useRef({ signature: '', id: '' });
   const selectedPaymentLabel = paymentLabel(payment);
   const itemsMissingPrice = useMemo(() => cartItemsMissingPrice(cart), [cart]);
@@ -1374,6 +1397,17 @@ function OrderSection({ cart, cartTotal, removeFromCart, clearCart, business, pr
         : '';
   const isOnlinePaymentReady = payment === 'pago_en_linea' && !checkoutDisabledReason;
   const cryptoWallets = cryptoWalletsFromBusiness(business);
+  const orderPayload = {
+    cart,
+    customerName: profile.name,
+    customerPhone: profile.phone,
+    orderType,
+    paymentMethod: payment,
+    deliveryAddress: orderType === 'domicilio' ? [address, geoLink].filter(Boolean).join(' | ') : '',
+    notes
+  };
+  const orderSignature = JSON.stringify(orderPayload);
+  const preparedOrder = whatsappDraft?.signature === orderSignature ? whatsappDraft : null;
 
   useEffect(() => {
     if (payment === 'pago_en_linea' && checkoutDisabledReason) {
@@ -1461,38 +1495,49 @@ function OrderSection({ cart, cartTotal, removeFromCart, clearCart, business, pr
     }
   }
 
-  async function sendWhatsApp() {
-    if (!cart.length || sendingOrder || payment === 'pago_en_linea') return;
+  async function prepareWhatsAppOrder() {
+    if (!cart.length || sendingOrder || preparedOrder || payment === 'pago_en_linea') return;
     if (orderType === 'domicilio' && !address.trim() && !geoLink) {
-      setOrderNotice('Para domicilio agrega dirección o ubicación antes de enviar el pedido.');
+      setOrderNotice('Para domicilio agrega dirección o ubicación antes de preparar el pedido.');
       return;
     }
-    if (!businessWhatsappNumber(business)) { setOrderNotice('Falta configurar el WhatsApp del negocio.'); return; }
+    setOrderNotice('');
     if (hasPriceConfirmation) {
-      const url = `${BUSINESS_WHATSAPP_URL}?text=${encodeURIComponent(buildMessage())}`;
-      window.open(url, '_blank');
-      setWhatsappUrl(url);
-      setOrderNotice('Este pedido tiene precios por confirmar. Envíalo por WhatsApp para cotizarlo antes de registrarlo como venta.');
+      setWhatsappDraft({
+        signature: orderSignature,
+        message: buildMessage(),
+        notice: 'Este pedido tiene precios por confirmar. Abre WhatsApp y envía el mensaje para pedir una cotización.'
+      });
       bumpMetric('orderRequests');
       return;
     }
-    const payload = { cart, customerName: profile.name, customerPhone: profile.phone, orderType, paymentMethod: payment, deliveryAddress: orderType === 'domicilio' ? [address, geoLink].filter(Boolean).join(' | ') : '', notes };
-    const signature = JSON.stringify(payload);
-    if (submission.current.signature !== signature) submission.current = { signature, id: createStableUuid() };
-    // Reserve the tab during the click; async requests otherwise trigger popup blockers.
-    const target = window.open('about:blank', '_blank');
-    setSendingOrder(true); setOrderNotice('Registrando tu pedido...'); setWhatsappUrl('');
+
+    if (submission.current.signature !== orderSignature) {
+      submission.current = { signature: orderSignature, id: createStableUuid() };
+    }
+    setSendingOrder(true);
+    const orderError = 'No se pudo registrar el pedido. Intenta nuevamente.';
     try {
-      const response = await fetch('/.netlify/functions/submit-portal-order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, requestId: submission.current.id }) });
+      const response = await fetch('/.netlify/functions/submit-portal-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...orderPayload, requestId: submission.current.id })
+      });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || 'No se pudo registrar el pedido. Intenta nuevamente.');
-      const url = `${BUSINESS_WHATSAPP_URL}?text=${encodeURIComponent(buildMessage(result.orderNumber, result.items, result.total))}`;
-      if (target) { target.opener = null; target.location.href = url; }
-      setWhatsappUrl(url);
-      setOrderNotice(`Pedido ${result.orderNumber} registrado. Envía el mensaje de WhatsApp para acordar disponibilidad y tiempo de entrega.`);
+      if (!response.ok || !result?.orderNumber || !Array.isArray(result.items) || !result.items.length) {
+        throw new Error(result?.error || orderError);
+      }
+      setWhatsappDraft({
+        signature: orderSignature,
+        message: buildMessage(result.orderNumber, result.items, result.total),
+        notice: `Pedido ${result.orderNumber} registrado. Abre WhatsApp y toca Enviar para contactar a El Punto.`
+      });
       bumpMetric('orderRequests');
-    } catch (error) { target?.close(); setOrderNotice(error.message); }
-    finally { setSendingOrder(false); }
+    } catch (error) {
+      setOrderNotice(error.message || orderError);
+    } finally {
+      setSendingOrder(false);
+    }
   }
 
   return (
@@ -1606,9 +1651,13 @@ function OrderSection({ cart, cartTotal, removeFromCart, clearCart, business, pr
           <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Ej. salsa aparte, poco hielo, sin cebolla..." />
         </label>
 
-        <button type="button" className="full" disabled={!cart.length || sendingOrder || payment === 'pago_en_linea'} onClick={sendWhatsApp}>{sendingOrder ? 'Registrando pedido...' : 'Mandar pedido por WhatsApp'}</button>
-        {orderNotice && <p role="status" className="small-note">{orderNotice}</p>}
-        {whatsappUrl && <a href={whatsappUrl} target="_blank" rel="noreferrer">Abrir el mensaje en WhatsApp</a>}
+        {!preparedOrder && (
+          <button type="button" className="full" disabled={!cart.length || sendingOrder || payment === 'pago_en_linea'} onClick={prepareWhatsAppOrder}>
+            {sendingOrder ? 'Registrando pedido...' : 'Preparar pedido por WhatsApp'}
+          </button>
+        )}
+        {(preparedOrder || orderNotice) && <p role="status" className="small-note">{preparedOrder?.notice || orderNotice}</p>}
+        {preparedOrder && <OrderWhatsAppActions message={preparedOrder.message} />}
         <p className="small-note">Tu pedido llega al negocio para revisión. Queda confirmado cuando El Punto acepta el pedido.</p>
       </div>
     </section>
@@ -1616,21 +1665,13 @@ function OrderSection({ cart, cartTotal, removeFromCart, clearCart, business, pr
 }
 
 
-function PaymentResultPage({ type, business }) {
+function PaymentResultPage({ type }) {
   const params = new URLSearchParams(window.location.search);
   const storedOrder = readStorage(STORAGE.lastStripeOrder, {});
   const orderNumber = params.get('order_number') || storedOrder.orderNumber || '';
   const isSuccess = type === 'success';
 
-  function sendPaymentWhatsApp() {
-    const number = businessWhatsappNumber(business);
-    if (!number) {
-      alert('Falta configurar el número de WhatsApp en Admin.');
-      return;
-    }
-    const message = `Pago en línea realizado. Favor de confirmar mi pedido.${orderNumber ? `\nNúmero de orden: ${orderNumber}` : ''}`;
-    window.open(`${BUSINESS_WHATSAPP_URL}?text=${encodeURIComponent(message)}`, '_blank');
-  }
+  const message = `Pago en línea realizado. Favor de confirmar mi pedido.${orderNumber ? `\nNúmero de orden: ${orderNumber}` : ''}`;
 
   return (
     <main>
@@ -1640,7 +1681,7 @@ function PaymentResultPage({ type, business }) {
           <h1>{isSuccess ? 'Pago recibido. Tu pedido está en proceso de confirmación.' : 'Pago cancelado. Puedes intentar de nuevo o mandar tu pedido por WhatsApp.'}</h1>
           {orderNumber && <p className="success">Orden: {orderNumber}</p>}
           <div className="payment-result__actions">
-            {isSuccess && <button onClick={sendPaymentWhatsApp}>Enviar detalles por WhatsApp</button>}
+            {isSuccess && <a className="button-link" {...orderWhatsAppLink(message, navigator)} rel="noopener noreferrer">Enviar detalles por WhatsApp</a>}
             <a className="button--ghost" href={isSuccess ? '/' : '/#pedido'}>{isSuccess ? 'Volver al menú' : 'Volver al pedido'}</a>
           </div>
         </div>
